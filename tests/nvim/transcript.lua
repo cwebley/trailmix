@@ -130,6 +130,20 @@ local ok, err = xpcall(function()
   vim.cmd("TrailMixTranscript missing-passage")
   wait_for(function() return (notices[#notices] or ""):find("not found", 1, true) end, "missing passage was silently substituted")
 
+  response(nil, { citation_anchors = {
+    ["old-system"] = { track = "system", start_seconds = 62.5 },
+    ["uncovered-system"] = { track = "system", start_seconds = 59 },
+  } })
+  vim.api.nvim_set_current_win(note_window)
+  vim.api.nvim_buf_set_lines(note, 0, -1, false, { marker, "[01:02](trailmix://meetings/" .. id .. "/passages/old-system)" })
+  vim.api.nvim_win_set_cursor(note_window, { 2, 0 })
+  vim.cmd("TrailMixFollowCitation")
+  wait_for(function() return vim.api.nvim_get_current_line():find("01:02–01:05 system", 1, true) end, "old citation did not find the current passage on the right track")
+  vim.cmd("TrailMixTranscript uncovered-system")
+  wait_for(function() return (notices[#notices] or ""):find("no recovered transcript text at 00:59 on system", 1, true) end,
+    "old citation jumped to nearby text or the wrong track")
+  response()
+
   vim.api.nvim_set_current_win(note_window)
   vim.api.nvim_buf_set_lines(note, 0, -1, false, { marker, "@00:59", "```markdown", "@01:30", "```", "- follow earlier anchor", "~~~", "@01:50", "~~~" })
   vim.api.nvim_win_set_cursor(note_window, { 9, 0 })

@@ -232,7 +232,7 @@ The split shows finalized passages in capture order, with source labels and time
 
 From the transcript, `<leader>mt` inserts the passage's start as a timestamp line above the note's cursor and leaves focus in the transcript, so several moments can be stamped in a row. It works after the meeting too, because passages keep their capture times. With a visual selection, the timestamp comes from the first selected passage and the selected transcript text follows as a Markdown quote, one quote paragraph per passage; passage header lines are left out. Each stamp is one undo step in the note. The timestamp locates the passage, not the selected words.
 
-For an exact finalized passage, use `:TrailMixTranscript PASSAGE_ID` from the note or its transcript. IDs printed by `trailmix transcript` remain valid after reopening Neovim. A missing ID reports an error rather than jumping to another passage.
+Use `:TrailMixTranscript PASSAGE_ID` from the note or its transcript to jump to a finalized passage. After `retry` replaces a transcript, old links find the passage on the original track that covers the cited moment. If the replacement has no text there, the editor says so rather than jumping to nearby text.
 
 The plugin reads local snapshots asynchronously, with one request at a time and a four-second timeout. It polls visible views every second, including stopped meetings so retry results appear. Hidden tabs do not make requests. Set `transcript_refresh_ms` in the plugin's `opts` to change the interval, with a minimum of 100 ms. Each refresh rereads every finalized passage, so cost grows with the meeting. A three-hour fixture of continuous speech on both tracks (about 2,600 passages, 1.2 MB of JSON) measured about 40 ms per CLI read and 10 ms of Neovim main-thread work per refresh on an Apple M4 Pro. No capture or provider request is started by viewing a transcript.
 
@@ -473,7 +473,7 @@ trailmix transcript
 
 Substitute a current microphone ID from `devices`, or omit `--mic` to use the configured or system-default input. Check for `recording` before speaking. `record` without `--transcribe` keeps the capture-only workflow. High-level `start` enables live transcription.
 
-Both backends send microphone and system audio over separate encrypted streams. Check workplace policy and get any required consent before sending either track. Nova-3 uses English streaming with `mip_opt_out=true`. That flag does not replace a review of your account terms. Nova-3 interim text can change; only reconciled final intervals become saved evidence. TrailMix skips conflicting overlapping finals without stopping the stream. Per-track status counts them as `overlapping_finals`, and uncovered audio stays pending. A clean close does not fill an unmentioned tail. Deepgram recordings do not support `retry`. `status` identifies the backend and model pinned to the recording. The helper saves original CAF audio and a second, mono signed PCM16 queue at 24 kHz. Go reads that queue independently of capture. Network delays do not block the native audio callback. The queue uses about 346 MB per hour for two continuously delivered tracks, in addition to the original CAF files and timing journals. CAF keeps each device's delivered format: system audio arrives as 48 kHz stereo 32-bit float, about 1.4 GB per hour, and a 48 kHz mono float microphone adds about 0.7 GB per hour. A three-hour meeting can therefore use roughly 7 GB.
+Both backends send microphone and system audio over separate encrypted streams. Check workplace policy and get any required consent before sending either track. Nova-3 uses English streaming with `mip_opt_out=true`. That flag does not replace a review of your account terms. Nova-3 interim text can change; only reconciled final intervals become saved evidence. TrailMix skips conflicting overlapping finals without stopping the stream. Per-track status counts them as `overlapping_finals`, and uncovered audio stays pending. A clean close does not fill an unmentioned tail. `status` identifies the backend and model pinned to the recording. The helper saves original CAF audio and a second, mono signed PCM16 queue at 24 kHz. Go reads that queue independently of capture. Network delays do not block the native audio callback. The queue uses about 346 MB per hour for two continuously delivered tracks, in addition to the original CAF files and timing journals. CAF keeps each device's delivered format: system audio arrives as 48 kHz stereo 32-bit float, about 1.4 GB per hour, and a 48 kHz mono float microphone adds about 0.7 GB per hour. A three-hour meeting can therefore use roughly 7 GB.
 
 For GPT Live, the local energy detector closes a turn after 600 ms below RMS 0.008, or after 15 seconds of uninterrupted audio. Capture gaps also close turns. Audio is sent while the turn is open. Entirely below-threshold turns are cleared rather than turned into evidence. This is a simple detector to evaluate on the real headset and call audio; quiet speech can be missed. A trailing speech turn shorter than 100 ms gets provider-only zero padding. Its evidence range excludes that padding.
 
@@ -481,7 +481,7 @@ For GPT Live, the local energy detector closes a turn after 600 ms below RMS 0.0
 
 On stop, the helper drains its resamplers and closes the local files. Go then allows up to 12 seconds for remaining network work. A stopped recording can have degraded transcription; check both states. Missing credentials, rejected sessions, disconnects, and finalization timeouts retain local audio. Neither backend automatically retries after an unexpected network failure. GPT Live can roll over a planned session at the provider's expiry timestamp or after a conservative 55-minute lifetime, preserving the meeting clock.
 
-After stopping an OpenAI recording, retry unfinished ranges with the saved OpenAI credential:
+After stopping a recording, use its saved provider credential to retry transcription:
 
 ```sh
 trailmix retry
@@ -492,7 +492,11 @@ trailmix transcript --output '/path/to/recording'
 
 Retry uses the recording's original pin, never today's default. It validates the persisted identity and intent before loading a credential or rebuilding audio. A verified historical recording without a pin receives a legacy OpenAI pin. Missing or contradictory version-2 metadata blocks retry; don't use an older CLI to bypass that check.
 
-Retry waits for exclusive access to the recording through locks, reporting an error if capture or another retry is active. It reconstructs the streaming queue from CAF and the original timing journals, checking that existing PCM bytes match before replacing it. Finalized passages are immutable and skipped on replay. Pending ranges can be recovered without changing existing evidence. Corrupted original audio or a truncated original capture journal needs investigation rather than a guessed reconstruction. Retry refuses a journal that does not cover every recorded frame, including one a crash left cut at a line boundary. Recordings made with the older capture-only binary lack the native lock file and are not supported by this retry command.
+Retry waits for exclusive access to the recording through locks, reporting an error if capture or another retry is active. It reconstructs the streaming queue from CAF and the original timing journals, checking that existing PCM bytes match before replacing it. Corrupted original audio or a truncated original capture journal needs investigation rather than a guessed reconstruction. Retry refuses a journal that does not cover every recorded frame, including one a crash left cut at a line boundary. Recordings made with the older capture-only binary lack the native lock file and are not supported by this retry command.
+
+Retry sends both saved tracks from the beginning on either backend, including audio that already has a transcript. The provider may charge for the full replay. Deepgram uses `mip_opt_out=true`; expect near real-time replay due to [Deepgram's streaming rate limit](https://developers.deepgram.com/docs/recovering-from-connection-errors-and-timeouts-when-live-streaming-audio).
+
+Retry replaces the current transcript in one step only after a complete replay. Cancellation, provider failure, and incomplete ranges leave the current transcript in place. Retry also keeps it if a previously transcribed track comes back with no text. After a replacement, old citations keep their original meeting time and track but open the recovered wording rather than the original text.
 
 ### Provider facts checked September 23, 2026
 
@@ -548,8 +552,9 @@ By default, recordings live under `~/Library/Application Support/TrailMix/record
 | `*.stream.error` | A native conversion or queue-write failure, cleared only after successful reconstruction. |
 | `transcription/meeting.json` | The same meeting ID plus segmentation version. Legacy transcription IDs are retained. |
 | `transcription/*.turn.json` | Durable turn ranges and locally detected silence. |
-| `transcription/*.passage.json` | Immutable finalized evidence, source ranges, provider identities, usage, and latency measurements. |
-| `transcription/status.json` | Latest transcription state, provisional text, incomplete ranges, and duration/cost estimates. |
+| `transcription/*.passage.json` | Finalized passages from live transcription. Retry removes superseded passages after publishing a replacement. |
+| `transcription/status.json` | Transcription state for the live session. |
+| `transcription/recovered.json` | Current transcript after retry, with time and track anchors for older citations. |
 | `transcription/usage.json` | OpenAI per-attempt accounting. Confirmed local writes include padding and replay. An append reserved before a crash may remain uncertain and is excluded from estimated cost. Neither number proves provider receipt, billing, or final coverage. |
 | `recaps/job.json` | Durable one-meeting recap job state, attempt counts and source notes snapshot. |
 | `recaps/worker.log` | Private detached-worker diagnostics. |
@@ -627,7 +632,7 @@ In a source checkout, see [developer fixture replay](docs/features/transcription
 - `lua/trailmix/`: Neovim companion plugin.
 - `tests/nvim/`: isolated headless Neovim checks.
 - `native/Capture.swift`: ScreenCaptureKit microphone/system capture, PCM files, and timing journals.
-- `internal/transcription/`: queue reading, OpenAI and Deepgram streaming, transcript persistence, and OpenAI retry.
+- `internal/transcription/`: queue reading, OpenAI and Deepgram streaming, transcript persistence, and full-recording retry.
 - `internal/auth/`: hidden CLI credential entry and XDG credential storage.
 - `internal/assistant/`: bounded headless command execution and OpenCode event decoding.
 

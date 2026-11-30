@@ -89,7 +89,7 @@ func TestFixtureHostedPreflight(t *testing.T) {
 
 func TestFixtureHostedWireGuardStopsBeforeSend(t *testing.T) {
 	dir := t.TempDir()
-	u, err := beginUsage(dir, OpenAIIntent(fixtureID), false)
+	u, err := beginUsage(dir, OpenAIIntent(fixtureID), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

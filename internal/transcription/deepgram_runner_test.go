@@ -28,7 +28,7 @@ func pinDeepgramFixture(t *testing.T, dir string) {
 	}
 }
 
-func TestDeepgramPinDoesNotAdmitOpenAIOrRetry(t *testing.T) {
+func TestDeepgramPinDoesNotAdmitOpenAI(t *testing.T) {
 	dir := t.TempDir()
 	pinDeepgramFixture(t, dir)
 	key := func() (string, error) {
@@ -38,11 +38,11 @@ func TestDeepgramPinDoesNotAdmitOpenAIOrRetry(t *testing.T) {
 	if _, err := Start(dir, key); err == nil || !strings.Contains(err.Error(), "not pinned to OpenAI") {
 		t.Fatalf("OpenAI failed to reject Deepgram pin: %v", err)
 	}
-	if _, err := Retry(context.Background(), dir, key, func(context.Context) error {
-		t.Fatal("retry prepared a Deepgram recording")
+	if _, err := Retry(context.Background(), dir, RetryKeys{OpenAI: key}, func(context.Context) error {
+		t.Fatal("retry prepared audio without a Deepgram key")
 		return nil
-	}); err == nil || !strings.Contains(err.Error(), "retry is not supported") {
-		t.Fatalf("retry failed to reject Deepgram pin: %v", err)
+	}); err == nil || !strings.Contains(err.Error(), "no saved Deepgram API key") {
+		t.Fatalf("retry did not require the pinned provider key: %v", err)
 	}
 }
 

@@ -145,8 +145,8 @@ exec "$TRAILMIX_TEST_UNWRAPPED_HELPER" "$@"
 	if err := os.WriteFile(filepath.Join(withKey.Directory, "capture.lock"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if output, err := run("retry", "--output", withKey.Directory); err == nil || !strings.Contains(output, "retry is not supported for Deepgram") || strings.Contains(output, "prepared_stream") {
-		t.Fatalf("retry did not refuse the Deepgram pin before auth or audio preparation: %v\n%s", err, output)
+	if output, err := run("retry", "--output", withKey.Directory); err == nil || !strings.Contains(output, "Retry will retranscribe both saved audio tracks") || !strings.Contains(output, "prepared_stream") || !strings.Contains(output, "PCM queue unavailable") {
+		t.Fatalf("retry did not select Deepgram and prepare the recording before finding the missing test audio: %v\n%s", err, output)
 	}
 }
 

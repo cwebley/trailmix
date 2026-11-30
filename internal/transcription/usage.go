@@ -28,6 +28,7 @@ type usageCounters struct {
 type usageAttempt struct {
 	ID         string        `json:"id"`
 	State      string        `json:"state"`
+	Replay     bool          `json:"replay,omitempty"`
 	Microphone usageCounters `json:"microphone"`
 	System     usageCounters `json:"system"`
 }
@@ -40,6 +41,7 @@ func (a *usageAttempt) UnmarshalJSON(raw []byte) error {
 	}
 	var wire struct {
 		ID, State          string
+		Replay             bool
 		Microphone, System counters
 	}
 	if err := json.Unmarshal(raw, &wire); err != nil {
@@ -48,7 +50,7 @@ func (a *usageAttempt) UnmarshalJSON(raw []byte) error {
 	if wire.Microphone.Written == nil || wire.Microphone.Uncertain == nil || wire.System.Written == nil || wire.System.Uncertain == nil {
 		return errors.New("missing transcription usage counters")
 	}
-	*a = usageAttempt{ID: wire.ID, State: wire.State,
+	*a = usageAttempt{ID: wire.ID, State: wire.State, Replay: wire.Replay,
 		Microphone: usageCounters{Written: *wire.Microphone.Written, Uncertain: *wire.Microphone.Uncertain},
 		System:     usageCounters{Written: *wire.System.Written, Uncertain: *wire.System.Uncertain},
 	}
@@ -152,7 +154,7 @@ type usageLedger struct {
 	err   error
 }
 
-func beginUsage(root string, pin Intent, legacy bool) (*usageLedger, error) {
+func beginUsage(root string, pin Intent, legacy, replay bool) (*usageLedger, error) {
 	data, err := readUsage(root)
 	if errors.Is(err, os.ErrNotExist) {
 		data = usageData{Version: 1, MeetingID: pin.MeetingID, Backend: pin.Backend, Model: pin.Model, LegacyIncomplete: legacy}
@@ -180,7 +182,7 @@ func beginUsage(root string, pin Intent, legacy bool) (*usageLedger, error) {
 	if n := len(data.Attempts); n > 0 && data.Attempts[n-1].State == "active" {
 		data.Attempts[n-1].State = "interrupted"
 	}
-	data.Attempts = append(data.Attempts, usageAttempt{ID: meeting.NewID(), State: "active"})
+	data.Attempts = append(data.Attempts, usageAttempt{ID: meeting.NewID(), State: "active", Replay: replay})
 	u := &usageLedger{path: filepath.Join(root, usageFile), write: atomicJSON}
 	if err := u.persist(data); err != nil {
 		return nil, err

@@ -2,6 +2,7 @@ package transcription
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -23,6 +24,11 @@ func start(dir, key, url string, finished bool) (*Runner, error) {
 	return startTestBackend(dir, openAIBackend{url: url, key: key, model: Model}, finished)
 }
 
+func retryOpenAI(dir, url string) (Status, error) {
+	return retry(context.Background(), dir, RetryKeys{OpenAI: func() (string, error) { return "test-key", nil }},
+		func(context.Context) error { return nil }, meeting.WriteJSON, replayEndpoints{openAI: url})
+}
+
 func startTestBackend(dir string, backend turnBackend, finished bool) (*Runner, error) {
 	s, err := openTestStore(dir)
 	if err != nil {
@@ -32,8 +38,7 @@ func startTestBackend(dir string, backend turnBackend, finished bool) (*Runner, 
 }
 
 func openTestStore(dir string) (*store, error) {
-	// These tests replay historical queues through the same admission and store
-	// as production retry, with an in-process backend in place of the endpoint.
+	// Set up a verified recording for the test runner and retry tests.
 	if _, err := os.Stat(filepath.Join(dir, "session.json")); os.IsNotExist(err) {
 		id, err := meeting.Ensure(dir, "")
 		if err != nil {
@@ -159,7 +164,7 @@ func await(t *testing.T, f func() bool) {
 	t.Fatal("timed out waiting for transcription")
 }
 
-func TestTwoTracksOutOfOrderFinalsAndRetryDeduplication(t *testing.T) {
+func TestTwoTracksOutOfOrderFinalsAndFullRetry(t *testing.T) {
 	var connections atomic.Int32
 	url := testServer(t, func(c *websocket.Conn) {
 		connections.Add(1)
@@ -215,17 +220,17 @@ func TestTwoTracksOutOfOrderFinalsAndRetryDeduplication(t *testing.T) {
 			t.Fatalf("OpenAI final provenance misbound: %+v, usage: %s, error: %v", p, p.Usage, err)
 		}
 	}
-	before, _ := os.ReadFile(filepath.Join(dir, "transcription", passages[0].ID+".passage.json"))
-	r, err = start(dir, "test-key", url, true)
-	if err != nil {
-		t.Fatal(err)
+	if state, err := retryOpenAI(dir, url); err != nil || state.State != "complete" {
+		t.Fatalf("full OpenAI retry: %+v, %v", state, err)
 	}
-	if err := r.Finish(); err != nil {
-		t.Fatal(err)
+	after, _, anchors, err := ReadWithCitationAnchors(dir)
+	if err != nil || len(after) != len(passages) || len(anchors) != len(passages) || connections.Load() != 4 {
+		t.Fatalf("retry did not replace both tracks: %+v, %+v, connections=%d, %v", after, anchors, connections.Load(), err)
 	}
-	after, _ := os.ReadFile(filepath.Join(dir, "transcription", passages[0].ID+".passage.json"))
-	if string(before) != string(after) || connections.Load() != 2 {
-		t.Fatalf("retry changed evidence or uploaded completed audio, connections=%d", connections.Load())
+	for i, old := range passages {
+		if anchors[old.ID] != (CitationAnchor{Track: old.Track, Start: old.Start}) || after[i].ID == old.ID || after[i].Start != old.Start || after[i].End != old.End {
+			t.Fatalf("retry lost the citation or capture mapping: old=%+v new=%+v anchors=%+v", old, after[i], anchors)
+		}
 	}
 }
 
@@ -316,13 +321,8 @@ func TestDisconnectRetainsFutureAudioAndRetry(t *testing.T) {
 			}
 		}
 	})
-	r, err = start(dir, "test-key", url, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.Finish()
-	if r.Snapshot().State != "complete" || r.Snapshot().Tracks["microphone"].Finals != 2 {
-		t.Fatalf("retry failed: %+v", r.Snapshot())
+	if state, err := retryOpenAI(dir, url); err != nil || state.State != "complete" || state.Tracks["microphone"].Finals != 2 {
+		t.Fatalf("retry failed: %+v, %v", state, err)
 	}
 }
 

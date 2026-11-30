@@ -83,17 +83,24 @@ func TestDetachedRecordingAndRetryUseXDGCredentials(t *testing.T) {
 	}
 	stopRecorder()
 	// Retry prints exactly one JSON document on stdout. The helper's repair
-	// output is progress for stderr. The fake recording has no queues to replay,
-	// and the closed proxy keeps any provider connection offline regardless.
+	// output is progress for stderr. Empty test queues exercise successful
+	// publication without opening a provider connection.
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9")
 	if err := os.WriteFile(filepath.Join(state.Directory, "capture.lock"), nil, 0600); err != nil {
 		t.Fatal(err)
+	}
+	for _, name := range []string{"microphone.stream.jsonl", "microphone.stream.pcm", "system.stream.jsonl", "system.stream.pcm"} {
+		if err := os.WriteFile(filepath.Join(state.Directory, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	retry := exec.Command(executable, "retry")
 	retry.Dir = elsewhere
 	var stdout, stderr bytes.Buffer
 	retry.Stdout, retry.Stderr = &stdout, &stderr
-	_ = retry.Run()
+	if err := retry.Run(); err != nil {
+		t.Fatalf("retry failed: %v\n%s", err, stderr.String())
+	}
 	decoder := json.NewDecoder(&stdout)
 	var retried map[string]any
 	if err := decoder.Decode(&retried); err != nil || retried["meeting_id"] == nil || retried["schema_version"] != float64(1) || decoder.More() {
@@ -102,8 +109,7 @@ func TestDetachedRecordingAndRetryUseXDGCredentials(t *testing.T) {
 	if !strings.Contains(stderr.String(), "prepared_stream") {
 		t.Fatalf("helper repair output missing from stderr: %s", stderr.String())
 	}
-	// The fake helper never publishes PCM queues, so these commands cannot
-	// contact OpenAI. Retry must report credential errors before audio recovery.
+	// Retry must report credential errors before audio recovery.
 	if err := os.WriteFile(credentials, []byte(`{"openai_api_key":"secret-value`), 0600); err != nil {
 		t.Fatal(err)
 	}

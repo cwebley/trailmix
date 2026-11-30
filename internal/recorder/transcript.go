@@ -15,11 +15,12 @@ import (
 // A read-only snapshot for editor clients. Meeting selection never falls back
 // to the latest recording, and finalized passage identities survive reopening.
 type transcriptSnapshot struct {
-	MeetingID     string                  `json:"meeting_id"`
-	Duration      *float64                `json:"duration_seconds,omitempty"`
-	Passages      []transcription.Passage `json:"passages"`
-	Transcription transcription.Status    `json:"transcription"`
-	Capture       *captureHealth          `json:"capture,omitempty"`
+	MeetingID       string                                  `json:"meeting_id"`
+	Duration        *float64                                `json:"duration_seconds,omitempty"`
+	Passages        []transcription.Passage                 `json:"passages"`
+	Transcription   transcription.Status                    `json:"transcription"`
+	Capture         *captureHealth                          `json:"capture,omitempty"`
+	CitationAnchors map[string]transcription.CitationAnchor `json:"citation_anchors,omitempty"`
 }
 
 func readTranscript(dir, expectedID string) (transcriptSnapshot, error) {
@@ -31,7 +32,7 @@ func readTranscript(dir, expectedID string) (transcriptSnapshot, error) {
 	if id == "" || (expectedID != "" && id != expectedID) {
 		return result, errors.New("recording meeting identity mismatch")
 	}
-	passages, state, err := transcription.Read(dir)
+	passages, state, anchors, err := transcription.ReadWithCitationAnchors(dir)
 	if err != nil {
 		return result, fmt.Errorf("read transcript: %w", err)
 	}
@@ -48,10 +49,15 @@ func readTranscript(dir, expectedID string) (transcriptSnapshot, error) {
 		}
 		seen[passage.ID] = true
 	}
+	for oldID, anchor := range anchors {
+		if !passageID.MatchString(oldID) || seen[oldID] || anchor.Start < 0 || (anchor.Track != "microphone" && anchor.Track != "system") {
+			return result, errors.New("invalid transcript citation anchor")
+		}
+	}
 	if passages == nil {
 		passages = []transcription.Passage{}
 	}
-	result.MeetingID, result.Passages, result.Transcription = id, passages, state
+	result.MeetingID, result.Passages, result.Transcription, result.CitationAnchors = id, passages, state, anchors
 	data, err := os.ReadFile(filepath.Join(dir, "session.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return result, nil // Older transcription-only fixtures may have no session.

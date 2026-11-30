@@ -47,7 +47,7 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix recap --meeting ID --status   Inspect background recap state without generating
   trailmix recap --meeting ID --enqueue  Queue or retry a background recap explicitly
   trailmix recap --meeting ID --cancel   Cancel the current background recap job
-  trailmix retry [--output DIR]          Retry incomplete transcription after stop
+  trailmix retry [--output DIR]          Retry transcription after stop using the original backend
   trailmix version                      Print the version
 
 For record, --output must be a new directory. The default is under TrailMix's recordings directory.
@@ -217,7 +217,7 @@ func recordCommand(p paths, args []string) error {
 	return printStatus(s)
 }
 
-// transcriptCommand reads a transcript, or replays its incomplete ranges for retry.
+// transcriptCommand reads a transcript or retries transcription of a stopped recording.
 func transcriptCommand(p paths, args []string) error {
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	output := flags.String("output", "", "recording directory; defaults to current or last")
@@ -297,7 +297,9 @@ func transcriptCommand(p paths, args []string) error {
 			return errors.New("native capture is still finalizing; retry shortly")
 		}
 		workspace.Close() // Native guard now excludes recap; do not hold this through provider work.
-		state, err := transcription.Retry(ctx, *output, auth.APIKey, func(ctx context.Context) error {
+		keys := transcription.RetryKeys{OpenAI: auth.APIKey, Deepgram: auth.DeepgramAPIKey}
+		state, err := transcription.Retry(ctx, *output, keys, func(ctx context.Context) error {
+			fmt.Fprintln(os.Stderr, "Retry will retranscribe both saved audio tracks from the beginning. The provider may charge for the full replay. Ctrl-C cancels.")
 			prepare := exec.CommandContext(ctx, p.helper, "prepare-stream", "--output", *output)
 			prepare.Env = captureEnvironment()
 			// Repair output is progress. Stdout carries only the final state.

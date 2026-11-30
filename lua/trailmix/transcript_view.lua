@@ -39,6 +39,11 @@ function M.validate(snapshot, id)
       and number(p.start_seconds) and number(p.end_seconds) and p.end_seconds >= p.start_seconds, "invalid passage")
     seen[p.id] = true
   end
+  assert(snapshot.citation_anchors == nil or type(snapshot.citation_anchors) == "table", "invalid citation anchors")
+  for old_id, anchor in pairs(snapshot.citation_anchors or {}) do
+    assert(type(old_id) == "string" and not seen[old_id] and type(anchor) == "table"
+      and (anchor.track == "microphone" or anchor.track == "system") and number(anchor.start_seconds), "invalid citation anchor")
+  end
   for _, name in ipairs({ "microphone", "system" }) do
     local track = state.tracks[name]
     assert(type(track) == "table" and type(track.state) == "string", "invalid track status")
@@ -94,7 +99,7 @@ function M.render(id, snapshot, following, failure)
     finals[p.id] = true
     -- Textless finals still count as coverage, but have nothing to show or jump to.
     if vim.trim(p.text) ~= "" then
-      result.passages[#result.passages + 1] = { id = p.id, row = #result.lines + 1, start = p.start_seconds, finish = p.end_seconds, text = p.text }
+      result.passages[#result.passages + 1] = { id = p.id, row = #result.lines + 1, start = p.start_seconds, finish = p.end_seconds, text = p.text, track = p.track }
       add("passage:" .. p.id, string.format("[%s–%s %s]", M.clock(p.start_seconds), M.clock(p.end_seconds), p.track), "Identifier")
       add("text:" .. p.id, p.text)
       add("gap:" .. p.id, "")

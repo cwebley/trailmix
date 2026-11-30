@@ -176,9 +176,6 @@ func inspectIntent(dir string, allowLegacy bool) (pin Intent, legacy bool, err e
 		(transcript != nil && tm.SegmentationVersion != pin.SegmentationVersion) {
 		return Intent{}, false, errors.New("missing, conflicting or unsupported transcription pin")
 	}
-	if allowLegacy && pin.Backend == "deepgram" {
-		return Intent{}, false, errors.New("retry is not supported for Deepgram recordings yet; original audio retained")
-	}
 	return pin, false, nil
 }
 

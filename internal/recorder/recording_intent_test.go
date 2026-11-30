@@ -79,10 +79,10 @@ func TestRecordingIntentStartupBoundaries(t *testing.T) {
 			// write reported failed after a valid file became visible.
 			assertTitleAbsent(t, filepath.Join(dir, "transcription", "writer.lock"))
 			if tc.fail != "" && !tc.written {
-				_, err := transcription.Retry(context.Background(), dir, func() (string, error) {
+				_, err := transcription.Retry(context.Background(), dir, transcription.RetryKeys{OpenAI: func() (string, error) {
 					t.Fatal("retry read credentials after interrupted startup")
 					return "", nil
-				}, func(context.Context) error {
+				}}, func(context.Context) error {
 					t.Fatal("retry prepared audio after interrupted startup")
 					return nil
 				})
@@ -101,7 +101,7 @@ func TestRecordingIntentStartupBoundaries(t *testing.T) {
 				t.Fatalf("unexpected pin: %+v, identity %q (%v)", pin, id, err)
 			}
 			missing := errors.New("synthetic missing key")
-			_, err = transcription.Retry(context.Background(), dir, func() (string, error) { return "", missing }, func(context.Context) error {
+			_, err = transcription.Retry(context.Background(), dir, transcription.RetryKeys{OpenAI: func() (string, error) { return "", missing }}, func(context.Context) error {
 				t.Fatal("retry prepared audio without credentials")
 				return nil
 			})

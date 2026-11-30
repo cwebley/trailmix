@@ -144,7 +144,20 @@ local function navigate(view)
     for _, passage in ipairs(view.passages) do
       if passage.id == target.passage then selected = passage; break end
     end
-    if not selected then notify("passage not found in this meeting: " .. target.passage); return end
+    if not selected then
+      local anchor = (view.snapshot.citation_anchors or {})[target.passage]
+      if not anchor then notify("passage not found in this meeting: " .. target.passage); return end
+      for _, passage in ipairs(view.passages) do
+        if passage.track == anchor.track and passage.start <= anchor.start_seconds and anchor.start_seconds < passage.finish then
+          selected = passage
+          break
+        end
+      end
+      if not selected then
+        notify("no recovered transcript text at " .. display.clock(anchor.start_seconds) .. " on " .. anchor.track)
+        return
+      end
+    end
   else
     local duration = view.snapshot.duration_seconds
     if duration and target.seconds > duration then

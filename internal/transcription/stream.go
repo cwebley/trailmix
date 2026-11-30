@@ -73,6 +73,7 @@ type Runner struct {
 	backend     turnBackend
 	deepgramURL string
 	deepgramKey string
+	replay      bool
 	ctx         context.Context
 	cancel      context.CancelFunc
 	captureDone chan struct{}
@@ -105,8 +106,7 @@ func Start(dir string, openAIKey func() (string, error)) (*Runner, error) {
 	return r, err
 }
 
-// StartDeepgram runs a live recording explicitly pinned to Deepgram. Retry
-// remains disabled until provider-specific coverage recovery is implemented.
+// StartDeepgram runs a live recording explicitly pinned to Deepgram.
 func StartDeepgram(dir string, key func() (string, error)) (*Runner, error) {
 	return startDeepgramAt(dir, key, deepgramEndpoint)
 }
@@ -220,55 +220,6 @@ func (r *Runner) Finish() error {
 		r.store.guard.Close()
 	})
 	return r.finishErr
-}
-
-// Retry replays only ranges without finalized evidence. The recorder holds
-// its global and native capture guards. Retry holds the transcription writer
-// lock from admission through preparation and drain.
-func Retry(ctx context.Context, dir string, openAIKey func() (string, error), prepare func(context.Context) error) (Status, error) {
-	return retry(ctx, dir, openAIKey, prepare, meeting.WriteJSON)
-}
-
-func retry(ctx context.Context, dir string, openAIKey func() (string, error), prepare func(context.Context) error, write func(string, any) error) (Status, error) {
-	pin, guard, err := admitIntent(dir, true, write)
-	if err != nil {
-		return Status{}, err
-	}
-	// Finish releases the writer lock once the runner has taken ownership.
-	defer func() {
-		if guard != nil {
-			guard.Close()
-		}
-	}()
-	key, err := openAIKey()
-	if err != nil {
-		return Status{}, err
-	}
-	if key == "" {
-		return Status{}, errors.New("no saved OpenAI API key; run trailmix auth before retrying")
-	}
-	if err := prepare(ctx); err != nil {
-		return Status{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return Status{}, err
-	}
-	r, err := startWithBackend(dir, pin, guard, openAIBackend{url: endpoint, key: key, model: pin.Model}, true)
-	if err != nil {
-		return Status{}, err
-	}
-	guard = nil
-	select {
-	case <-ctx.Done():
-		r.cancel()
-	case <-r.done:
-	}
-	err = r.Finish()
-	state := r.Snapshot()
-	if err == nil && state.State != "complete" {
-		err = errors.New("transcription remains incomplete; inspect trailmix transcript --output DIR")
-	}
-	return state, err
 }
 
 func (r *Runner) stopped() bool {
@@ -386,7 +337,6 @@ func (r *Runner) track(name string) error {
 		return true
 	}
 	var seg segmenter
-	skipping := false
 	var batch []byte
 	var batchDeadline time.Time
 	submitBatch := func() {
@@ -407,7 +357,7 @@ func (r *Runner) track(name string) error {
 		if err := r.store.saveTurn(t); err != nil {
 			return err
 		}
-		if !skipping && p != nil {
+		if p != nil {
 			if err := p.commit(t); err != nil {
 				failNetwork(err)
 			}
@@ -431,6 +381,9 @@ func (r *Runner) track(name string) error {
 	for {
 		if err := r.ctx.Err(); err != nil {
 			return err
+		}
+		if r.replay && networkErr != nil {
+			return networkErr
 		}
 		line, readErr := reader.ReadBytes('\n')
 		partial = append(partial, line...)
@@ -479,7 +432,7 @@ func (r *Runner) track(name string) error {
 					// Replay reads the whole open turn, including the staged tail.
 					batch = batch[:0]
 					batchDeadline = time.Time{}
-					if seg.current.Bytes > 0 && !skipping && ensureProvider() {
+					if seg.current.Bytes > 0 && ensureProvider() {
 						pcm := make([]byte, seg.current.Bytes)
 						if _, err := audio.ReadAt(pcm, seg.current.Offset); err != nil {
 							return err
@@ -523,12 +476,9 @@ func (r *Runner) track(name string) error {
 				return err
 			}
 		}
-		if seg.current.Bytes == 0 {
-			skipping = r.store.completed(fmt.Sprintf("%s-%012d", name, row.Offset))
-		}
 		seg.add(name, row, pcm)
 		r.store.setActive(name, seg.current.Range)
-		if !skipping && networkErr == nil {
+		if networkErr == nil {
 			if len(batch) != 0 && (len(batch)+len(pcm) > appendBatchBytes || time.Until(batchDeadline) <= 0) {
 				submitBatch()
 			}

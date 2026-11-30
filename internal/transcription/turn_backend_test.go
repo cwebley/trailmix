@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -77,21 +75,20 @@ func TestTurnBackendOwnsWirePaddingAndRunnerOwnsEvidenceRange(t *testing.T) {
 		t.Fatalf("unexpected passage: %+v, usage: %s", p, p.Usage)
 	}
 
-	path := filepath.Join(dir, "transcription", p.ID+".passage.json")
-	before, err := os.ReadFile(path)
+	guard, err := lockWriter(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer guard.Close()
 	second := &fakeTurnBackend{}
-	r, err = startTestBackend(dir, second, true)
-	if err != nil {
+	replay := &Runner{dir: dir, backend: second, replay: true, captureDone: make(chan struct{})}
+	close(replay.captureDone)
+	if _, err := retryRecording(context.Background(), replay, OpenAIIntent(state.MeetingID), guard, replay.track); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Finish(); err != nil {
-		t.Fatal(err)
-	}
-	after, err := os.ReadFile(path)
-	if err != nil || len(second.opened) != 0 || string(after) != string(before) {
-		t.Fatalf("replay opened an adapter or rewrote finalized evidence; opened=%v, read=%v", second.opened, err)
+	after, _, anchors, err := ReadWithCitationAnchors(dir)
+	if err != nil || len(second.opened) != 1 || len(second.turns) != 1 || len(after) != 1 || after[0].ID == p.ID ||
+		after[0].Start != p.Start || anchors[p.ID] != (CitationAnchor{Track: p.Track, Start: p.Start}) {
+		t.Fatalf("shared replay did not publish the adapter's replacement: %+v, %+v, opened=%v, %v", after, anchors, second.opened, err)
 	}
 }

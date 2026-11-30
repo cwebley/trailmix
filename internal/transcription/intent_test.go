@@ -94,10 +94,10 @@ func TestRetryRejectsAmbiguousIntentBeforePrerequisitesOrPreparation(t *testing.
 			dir := t.TempDir()
 			writeIntentFixture(t, dir, map[string]string{"session.json": legacySession, "meeting.json": `{"id":"` + fixtureID + `"}`})
 			writeIntentFixture(t, dir, tc.files)
-			_, err := Retry(context.Background(), dir, func() (string, error) {
+			_, err := Retry(context.Background(), dir, RetryKeys{OpenAI: func() (string, error) {
 				t.Fatal("read credentials for rejected intent")
 				return "", nil
-			}, func(context.Context) error {
+			}}, func(context.Context) error {
 				t.Fatal("prepared audio for rejected intent")
 				return nil
 			})
@@ -135,13 +135,13 @@ func TestRetryPinsVerifiedLegacyBeforeReadingKey(t *testing.T) {
 			writeIntentFixture(t, settingsDir, map[string]string{"trailmix/settings.json": `{"transcription":{"provider":"whisper"}}`})
 			prepared := false
 			stop := errors.New("stop synthetic preparation")
-			_, err := Retry(context.Background(), dir, func() (string, error) {
+			_, err := Retry(context.Background(), dir, RetryKeys{OpenAI: func() (string, error) {
 				var pin Intent
 				if err := json.Unmarshal(readIntentFixture(t, dir, IntentFile), &pin); err != nil || pin != OpenAIIntent(fixtureID) {
 					t.Fatalf("pin before key lookup: %+v, %v", pin, err)
 				}
 				return "fake-key", nil
-			}, func(context.Context) error {
+			}}, func(context.Context) error {
 				prepared = true
 				if g, err := lockWriter(dir); err == nil {
 					g.Close()
@@ -172,10 +172,10 @@ func TestLegacyPinWriteFailureStopsBeforePrerequisitesAndCanRetry(t *testing.T) 
 			dir := t.TempDir()
 			writeIntentFixture(t, dir, map[string]string{"session.json": legacySession, "meeting.json": `{"id":"` + fixtureID + `"}`})
 			failure := errors.New("injected pin persistence failure")
-			_, err := retry(context.Background(), dir, func() (string, error) {
+			_, err := retry(context.Background(), dir, RetryKeys{OpenAI: func() (string, error) {
 				t.Fatal("read credentials after failed persistence")
 				return "", nil
-			}, func(context.Context) error {
+			}}, func(context.Context) error {
 				t.Fatal("prepared audio after failed persistence")
 				return nil
 			}, func(path string, value any) error {
@@ -185,7 +185,7 @@ func TestLegacyPinWriteFailureStopsBeforePrerequisitesAndCanRetry(t *testing.T) 
 					}
 				}
 				return failure
-			})
+			}, replayEndpoints{})
 			if !errors.Is(err, failure) {
 				t.Fatalf("expected persistence failure, got %v", err)
 			}

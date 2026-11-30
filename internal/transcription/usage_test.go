@@ -22,7 +22,7 @@ func TestUsageWriteFailureBoundaries(t *testing.T) {
 	for _, stage := range []string{"reserve", "local write", "confirm", "confirm after rename"} {
 		t.Run(stage, func(t *testing.T) {
 			root := t.TempDir()
-			u, err := beginUsage(root, OpenAIIntent(fixtureID), false)
+			u, err := beginUsage(root, OpenAIIntent(fixtureID), false, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -64,7 +64,7 @@ func TestUsageWriteFailureBoundaries(t *testing.T) {
 					t.Fatalf("failed ledger permitted another write: %v", err)
 				}
 			}
-			reopened, err := beginUsage(root, OpenAIIntent(fixtureID), false)
+			reopened, err := beginUsage(root, OpenAIIntent(fixtureID), false, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -89,7 +89,7 @@ func TestUsageImportsLegacyEstimateOnce(t *testing.T) {
 	if err := atomicJSON(filepath.Join(root, "status.json"), prior); err != nil {
 		t.Fatal(err)
 	}
-	first, err := beginUsage(root, pin, true)
+	first, err := beginUsage(root, pin, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestUsageImportsLegacyEstimateOnce(t *testing.T) {
 	if err := atomicJSON(filepath.Join(root, "status.json"), prior); err != nil {
 		t.Fatal(err)
 	}
-	second, err := beginUsage(root, pin, true)
+	second, err := beginUsage(root, pin, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestUsageImportsLegacyEstimateOnce(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, usageFile)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := beginUsage(root, pin, true); err == nil {
+	if _, err := beginUsage(root, pin, true, false); err == nil {
 		t.Fatal("recreated missing ledger despite prior attempt ID")
 	}
 }
@@ -176,7 +176,7 @@ func TestUsageCrashChild(t *testing.T) {
 	t.Fatalf("did not reach crash boundary: %+v", r.Snapshot())
 }
 
-func TestUsageSurvivesProcessDeathAndReplaysOnlyUnfinishedAudio(t *testing.T) {
+func TestUsageSurvivesProcessDeathAndFullRetry(t *testing.T) {
 	for _, afterFinal := range []bool{false, true} {
 		t.Run(map[bool]string{false: "after append before confirmation", true: "after final before next confirmation"}[afterFinal], func(t *testing.T) {
 			dir := t.TempDir()
@@ -221,12 +221,12 @@ func TestUsageSurvivesProcessDeathAndReplaysOnlyUnfinishedAudio(t *testing.T) {
 					}
 				}
 			})
-			stopAt, confirmed, uncertain, retryBytes := 2400, 0., .05, int64(14400)
+			stopAt, confirmed, uncertain := 2400, 0., .05
 			wantFinals := 0
 			if afterFinal {
 				// The crash leaves the first 80 ms batch uncertain, not the
-				// remainder of the open turn. Retry still sends the entire turn.
-				stopAt, confirmed, uncertain, retryBytes = 4800+appendBatchBytes, .1, .08, 9600
+				// remainder of the open turn. Retry sends both turns again.
+				stopAt, confirmed, uncertain = 4800+appendBatchBytes, .1, .08
 				wantFinals = 1
 			}
 			exe, err := os.Executable()
@@ -273,30 +273,19 @@ func TestUsageSurvivesProcessDeathAndReplaysOnlyUnfinishedAudio(t *testing.T) {
 				track.SubmittedSeconds != confirmed || track.UncertainSubmissionSeconds != uncertain {
 				t.Fatalf("crash recovery: passages=%v status=%+v error=%v", passages, state, err)
 			}
-			var existing []byte
-			path := filepath.Join(dir, "transcription", "microphone-000000000000.passage.json")
-			if afterFinal {
-				existing, err = os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			r, err := start(dir, "test-key", url, true)
-			if err != nil {
+			if _, err := retryOpenAI(dir, url); err != nil {
 				t.Fatal(err)
 			}
-			if err := r.Finish(); err != nil {
-				t.Fatal(err)
-			}
-			finals, finished, err := Read(dir)
+			finals, finished, anchors, err := ReadWithCitationAnchors(dir)
 			track = finished.Tracks["microphone"]
 			if err != nil || len(finals) != 2 || finished.State != "complete" || finished.AttemptID == state.AttemptID ||
-				math.Abs(track.SubmittedSeconds-.3) > 1e-9 || track.UncertainSubmissionSeconds != uncertain || received[1].Load() != retryBytes {
+				math.Abs(track.SubmittedSeconds-(confirmed+.3)) > 1e-9 || track.UncertainSubmissionSeconds != uncertain || received[1].Load() != 14400 {
 				t.Fatalf("bad replay: finals=%v status=%+v wire bytes=%d error=%v", finals, finished, received[1].Load(), err)
 			}
 			if afterFinal {
-				if replayed, err := os.ReadFile(path); err != nil || !bytes.Equal(replayed, existing) {
-					t.Fatalf("retry rewrote finalized bytes: %v", err)
+				old := passages[0]
+				if anchors[old.ID] != (CitationAnchor{Track: old.Track, Start: old.Start}) || finals[0].ID == old.ID {
+					t.Fatalf("retry lost citation or reused old identity: %+v, %+v", finals, anchors)
 				}
 			}
 		})

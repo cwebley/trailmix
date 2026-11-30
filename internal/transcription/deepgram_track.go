@@ -32,6 +32,7 @@ type deepgramTrack struct {
 	batchOffset   int64
 	batchDeadline time.Time
 	keepAliveAt   time.Time
+	replaySendAt  time.Time
 	nextOffset    int64
 	captureEnd    float64
 
@@ -91,6 +92,9 @@ func (t *deepgramTrack) readQueue(timeline, audio *os.File) error {
 			if err := t.session.health(); err != nil {
 				t.failNetwork(err)
 			}
+		}
+		if t.r.replay && t.networkErr != nil {
+			return nil // No replacement will be published; stop scanning the queue.
 		}
 		line, err := reader.ReadSlice('\n')
 		partial = append(partial, line...)
@@ -237,6 +241,20 @@ func (t *deepgramTrack) submitBatch() {
 		t.failNetwork(err)
 		return
 	}
+	if t.r.replay {
+		// Deepgram documents a 1.25x real-time limit for streaming replay.
+		// Do not accumulate credit for bursts while a write or drain stalls.
+		if wait := time.Until(t.replaySendAt); wait > 0 {
+			timer := time.NewTimer(wait)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-t.r.ctx.Done():
+				t.failNetwork(t.r.ctx.Err())
+				return
+			}
+		}
+	}
 	if t.session == nil {
 		epoch := &deepgramEpoch{
 			id:   fmt.Sprintf("%s-deepgram-%012d", t.name, t.batchOffset),
@@ -273,7 +291,11 @@ func (t *deepgramTrack) submitBatch() {
 		t.failNetwork(err)
 		return
 	}
-	t.keepAliveAt = time.Now().Add(deepgramKeepInterval)
+	now := time.Now()
+	t.keepAliveAt = now.Add(deepgramKeepInterval)
+	if t.r.replay {
+		t.replaySendAt = now.Add(time.Duration(len(t.batch)) * time.Second / (pcmBytesPerSecond * 5 / 4))
+	}
 }
 
 func (t *deepgramTrack) addRow(m row) {

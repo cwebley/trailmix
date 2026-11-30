@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -83,6 +84,7 @@ type store struct {
 	tracks              map[string]TrackStatus
 	active              map[string]Range
 	guard               *os.File
+	stageReplay         bool // full retry publishes all replacement passages together
 	usage               *usageLedger
 	observePreview      func(track, text string, at time.Time) // optional replay observer; called under mu
 	origin              time.Time
@@ -108,8 +110,12 @@ func lockWriter(dir string) (*os.File, error) {
 // openStore uses the admitted identity and policy. The caller owns guard until
 // the runner starts successfully.
 func openStore(dir string, pin Intent, guard *os.File) (*store, error) {
+	return openStoreMode(dir, pin, guard, false)
+}
+
+func openStoreMode(dir string, pin Intent, guard *os.File, stageReplay bool) (*store, error) {
 	root := filepath.Join(dir, "transcription")
-	s := &store{dir: root, meeting: pin.MeetingID, model: pin.Model, backend: pin.Backend, turns: map[string]turn{}, finals: map[string]Passage{}, tracks: map[string]TrackStatus{}, active: map[string]Range{}, guard: guard}
+	s := &store{dir: root, meeting: pin.MeetingID, model: pin.Model, backend: pin.Backend, turns: map[string]turn{}, finals: map[string]Passage{}, tracks: map[string]TrackStatus{}, active: map[string]Range{}, guard: guard, stageReplay: stageReplay}
 	metadataPath := filepath.Join(root, "meeting.json")
 	want := transcriptionMetadata{ID: pin.MeetingID, SegmentationVersion: pin.SegmentationVersion}
 	existingMetadata := false
@@ -129,6 +135,7 @@ func openStore(dir string, pin Intent, guard *os.File) (*store, error) {
 	for _, track := range []string{"microphone", "system"} {
 		s.tracks[track] = TrackStatus{State: "starting", Provisional: map[string]string{}}
 	}
+	existingTranscript := existingMetadata
 	entries, err := os.ReadDir(root)
 	if err == nil {
 		for _, e := range entries {
@@ -139,6 +146,10 @@ func openStore(dir string, pin Intent, guard *os.File) (*store, error) {
 			kind = filepath.Ext(e.Name()[:len(e.Name())-5])
 			if kind != ".turn" && kind != ".passage" {
 				continue
+			}
+			existingTranscript = true
+			if stageReplay {
+				continue // Retry starts with empty turns and passages.
 			}
 			data, readErr := os.ReadFile(filepath.Join(root, e.Name()))
 			if readErr != nil {
@@ -166,7 +177,7 @@ func openStore(dir string, pin Intent, guard *os.File) (*store, error) {
 		return nil, err
 	}
 	_, statusErr := os.Lstat(filepath.Join(root, "status.json"))
-	s.usage, err = beginUsage(root, pin, existingMetadata || len(s.turns) > 0 || len(s.finals) > 0 || !errors.Is(statusErr, os.ErrNotExist))
+	s.usage, err = beginUsage(root, pin, existingTranscript || !errors.Is(statusErr, os.ErrNotExist), stageReplay)
 	if err != nil {
 		return nil, err
 	}
@@ -183,8 +194,10 @@ func (s *store) saveTurn(t turn) error {
 	if old, ok := s.turns[t.ID]; ok && old != t && s.finals[t.ID].ID != "" {
 		return fmt.Errorf("turn %s changed; refusing to alter existing evidence", t.ID)
 	}
-	if err := atomicJSON(filepath.Join(s.dir, t.ID+".turn.json"), t); err != nil {
-		return err
+	if !s.stageReplay {
+		if err := atomicJSON(filepath.Join(s.dir, t.ID+".turn.json"), t); err != nil {
+			return err
+		}
 	}
 	s.turns[t.ID] = t
 	delete(s.active, t.Track)
@@ -205,8 +218,10 @@ func (s *store) finalize(t turn, result finalResult) error {
 		latency := time.Since(s.origin).Seconds() - t.End
 		p.CaptureToFinalSeconds = &latency
 	}
-	if err := atomicJSON(filepath.Join(s.dir, t.ID+".passage.json"), p); err != nil {
-		return err
+	if !s.stageReplay {
+		if err := atomicJSON(filepath.Join(s.dir, t.ID+".passage.json"), p); err != nil {
+			return err
+		}
 	}
 	s.finals[t.ID] = p
 	delete(s.tracks[t.Track].Provisional, result.itemID)
@@ -287,13 +302,6 @@ func (s *store) segmented(track string) (offset int64, end float64) {
 	return offset, end
 }
 
-func (s *store) completed(id string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, ok := s.finals[id]
-	return ok || s.turns[id].Silence
-}
-
 func (s *store) recordOverlappingFinal(track string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -319,14 +327,11 @@ func (s *store) snapshot() Status {
 	result := Status{MeetingID: s.meeting, UpdatedAt: time.Now().UTC(), FinalizationSeconds: s.finalizationSeconds, Backend: s.backend, Model: s.model, State: "complete", Tracks: map[string]TrackStatus{}}
 	for name, t := range s.tracks {
 		t.Pending = slices.Clone(t.Pending)
-		if s.backend == "deepgram" {
-			// Provider finals have their own sample ranges, not OpenAI turns.
-			for _, passage := range s.finals {
-				if passage.Track == name {
-					t.Finals++
-					if passage.Text == "" {
-						t.EmptyFinals++
-					}
+		for _, passage := range s.finals {
+			if passage.Track == name {
+				t.Finals++
+				if passage.Text == "" {
+					t.EmptyFinals++
 				}
 			}
 		}
@@ -338,12 +343,7 @@ func (s *store) snapshot() Status {
 			if turn.Track != name || turn.Silence {
 				continue
 			}
-			if passage, ok := s.finals[id]; ok {
-				t.Finals++
-				if passage.Text == "" {
-					t.EmptyFinals++
-				}
-			} else {
+			if _, ok := s.finals[id]; !ok {
 				t.Pending = append(t.Pending, turn.Range)
 			}
 		}
@@ -382,9 +382,17 @@ func readStatus(root string) (Status, error) {
 		// The last status may predate this attempt, or may never have been
 		// published at all. The writer lock distinguishes live from interrupted.
 		attempt := usage.Attempts[len(usage.Attempts)-1]
-		attemptActive = attempt.State == "active"
-		if state.AttemptID != attempt.ID {
-			state.State = "streaming"
+		if attempt.Replay && statusErr == nil {
+			// Retry keeps the original status until publication. A stale live
+			// snapshot cannot mean capture is active while the retry lock is held.
+			if state.State == "streaming" {
+				state.State = "interrupted"
+			}
+		} else {
+			attemptActive = attempt.State == "active"
+			if state.AttemptID != attempt.ID {
+				state.State = "streaming"
+			}
 		}
 		usage.apply(&state)
 	} else if statusErr != nil {
@@ -420,32 +428,42 @@ func readStatus(root string) (Status, error) {
 
 // Read returns finalized evidence in capture order, never provider arrival order.
 func Read(dir string) ([]Passage, Status, error) {
-	root := filepath.Join(dir, "transcription")
-	state, err := readStatus(root)
-	if err != nil {
-		return nil, state, err
+	passages, state, _, err := ReadWithCitationAnchors(dir)
+	return passages, state, err
+}
+
+func legacyPassages(root string) ([]Passage, error) {
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
-	files, err := filepath.Glob(filepath.Join(root, "*.passage.json"))
 	if err != nil {
-		return nil, state, err
+		return nil, err
 	}
 	var passages []Passage
-	for _, file := range files {
-		data, err := os.ReadFile(file)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".passage.json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(root, entry.Name()))
 		if err != nil {
-			return nil, state, err
+			return nil, err
 		}
 		var p Passage
 		if err := json.Unmarshal(data, &p); err != nil {
-			return nil, state, err
+			return nil, err
 		}
 		passages = append(passages, p)
 	}
+	sortPassages(passages)
+	return passages, nil
+}
+
+func sortPassages(passages []Passage) {
 	sort.Slice(passages, func(i, j int) bool {
 		if passages[i].Start == passages[j].Start {
 			return passages[i].ID < passages[j].ID
 		}
 		return passages[i].Start < passages[j].Start
 	})
-	return passages, state, nil
 }
