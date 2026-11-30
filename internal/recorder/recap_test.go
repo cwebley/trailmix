@@ -322,6 +322,52 @@ func TestRecapPromptExcludesUnfinalizedText(t *testing.T) {
 	}
 }
 
+func TestAssistantPromptsExcludeTextlessPassages(t *testing.T) {
+	_, note := recapTestFixture(t)
+	snapshot, err := readTranscript(note.Directory, note.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Put textless finals before valid evidence to catch in-place filtering.
+	snapshot.Passages = append([]transcription.Passage{
+		{Range: transcription.Range{ID: "system-000000000000", Track: "system"}},
+		{Range: transcription.Range{ID: "system-whitespace", Track: "system"}, Text: " \n\t"},
+	}, snapshot.Passages...)
+	snapshot.Capture.Warnings = []string{"system: only silent samples received"}
+	original := append([]transcription.Passage(nil), snapshot.Passages...)
+	notes := "rough notes"
+	for _, tc := range []struct {
+		name   string
+		prompt func() (string, error)
+	}{
+		{"recap", func() (string, error) { return recapPrompt(recapInput{Notes: &notes}, snapshot) }},
+		{"question", func() (string, error) { return questionPrompt(askInput{Notes: &notes}, snapshot) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prompt, err := tc.prompt()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"system-000000000000", "system-whitespace"} {
+				if strings.Contains(prompt, id) {
+					t.Errorf("textless passage %q leaked into the prompt", id)
+				}
+			}
+			for _, want := range []string{`"id":"system-1"`, "Friday is tentative.", "only silent samples received"} {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("prompt lost %q", want)
+				}
+			}
+		})
+	}
+	if !reflect.DeepEqual(snapshot.Passages, original) {
+		t.Fatal("prompt filtering changed the retained source passages")
+	}
+	if _, _, err := renderRecap(recapTestResponse("Claim [[passage:system-000000000000]]"), snapshot); err == nil {
+		t.Fatal("recap accepted a citation to a textless passage")
+	}
+}
+
 func TestRecapBalancedCodeFences(t *testing.T) {
 	for _, text := range []string{"ordinary text", "```go\nfmt.Println(1)\n```", "~~~text\nnotes\n~~~~", "~~~`\ncode\n~~~", "````\n```\n````"} {
 		if !recapBalancedFences(text) {

@@ -807,9 +807,17 @@ func recapPrompt(input recapInput, snapshot transcriptSnapshot) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	// Retain provisional deltas in the private source snapshot for diagnostics,
-	// but never expose unfinished provider text as evidence to the assistant.
+	// Compute coverage from the full snapshot. Textless finals still count
+	// toward coverage, but only citable passages belong in the prompt.
 	coverage := recapCoverage(snapshot)
+	passages := make([]transcription.Passage, 0, len(snapshot.Passages))
+	for _, passage := range snapshot.Passages {
+		if citablePassage(passage) {
+			passages = append(passages, passage)
+		}
+	}
+	snapshot.Passages = passages
+	// Keep provisional deltas in the private snapshot, not in the prompt.
 	tracks := make(map[string]transcription.TrackStatus, len(snapshot.Transcription.Tracks))
 	for name, track := range snapshot.Transcription.Tracks {
 		track.Provisional = nil

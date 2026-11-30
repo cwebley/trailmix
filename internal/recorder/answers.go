@@ -19,6 +19,7 @@ import (
 	"github.com/cwebley/trailmix/internal/cliout"
 	"github.com/cwebley/trailmix/internal/meeting"
 	"github.com/cwebley/trailmix/internal/settings"
+	"github.com/cwebley/trailmix/internal/transcription"
 )
 
 type askInput struct {
@@ -285,7 +286,9 @@ func questionPrompt(input askInput, snapshot transcriptSnapshot) (string, error)
 	}
 	passages := make([]evidence, 0, len(snapshot.Passages))
 	for _, passage := range snapshot.Passages {
-		passages = append(passages, evidence{passage.ID, passage.Track, passage.Start, passage.End, passage.Text})
+		if citablePassage(passage) {
+			passages = append(passages, evidence{passage.ID, passage.Track, passage.Start, passage.End, passage.Text})
+		}
 	}
 	context := struct {
 		Question            string         `json:"question"`
@@ -340,7 +343,7 @@ func validateSelection(input askInput, snapshot transcriptSnapshot) error {
 	}
 	available := map[string]bool{}
 	for _, passage := range snapshot.Passages {
-		if passageID.MatchString(passage.ID) && strings.TrimSpace(passage.Text) != "" {
+		if citablePassage(passage) {
 			available[passage.ID] = true
 		}
 	}
@@ -356,13 +359,18 @@ func validateSelection(input askInput, snapshot transcriptSnapshot) error {
 var citationToken = regexp.MustCompile(`\[\[passage:([^\]\s]+)\]\]`)
 var passageID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
+// Keep the evidence offered in prompts in sync with citation and selection validation.
+func citablePassage(p transcription.Passage) bool {
+	return passageID.MatchString(p.ID) && strings.TrimSpace(p.Text) != ""
+}
+
 func citeAnswer(text string, snapshot transcriptSnapshot) (string, error) {
 	if strings.Contains(text, "trailmix://") || strings.Contains(text, "<!-- trailmix:") {
 		return "", errors.New("assistant returned reserved links or metadata instead of citation tokens")
 	}
 	labels := map[string]string{}
 	for _, p := range snapshot.Passages {
-		if passageID.MatchString(p.ID) && strings.TrimSpace(p.Text) != "" {
+		if citablePassage(p) {
 			labels[p.ID] = timestamp(p.Start)
 		}
 	}
