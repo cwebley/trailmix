@@ -52,7 +52,7 @@ func TestRecapEditorCLIIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	assistantPath := filepath.Join(p.home, "fake-assistant")
-	write(assistantPath, "#!/bin/sh\ncat > received.txt\nsleep 0.25\nprintf '%s\\n' '{\"suggested_title\":\"Friday planning\",\"summary\":\"Friday remains tentative. [[passage:system-1]]\",\"observations\":\"No confirmed date. [[passage:system-1]]\\n\\n~~~`\\ncode example\\n~~~\",\"questions_to_follow_up\":\"Agent suggestion: who will confirm Friday?\",\"my_commitments\":\"None clearly accepted.\"}'\n", 0700)
+	write(assistantPath, "#!/bin/sh\ncat > received.txt\nsleep 0.25\nprintf '%s\\n' '{\"suggested_title\":\"Friday planning\",\"summary\":\"Friday remains tentative. [[passage:P001]]\",\"observations\":\"No confirmed date. [[passage:P001]]\\n\\n~~~`\\ncode example\\n~~~\",\"questions_to_follow_up\":\"Agent suggestion: who will confirm Friday?\",\"my_commitments\":\"None clearly accepted.\"}'\n", 0700)
 	argv, _ := json.Marshal([]string{assistantPath})
 	for _, pair := range [][2]string{{"assistant.command", string(argv)}, {"assistant.format", "markdown"}} {
 		if out, err := exec.Command(cli, "config", "set", pair[0], pair[1]).CombinedOutput(); err != nil {

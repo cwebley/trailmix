@@ -150,7 +150,7 @@ func recoverRecap(ctx context.Context, p paths, id, requestID string) (recapView
 	}
 	if auditErr == nil {
 		prior := audit.PreviousRequest
-		if prior.ID != requestID || prior.MeetingID != id || prior.State != "failed" || !reflect.DeepEqual(prior.Input, record.Input) {
+		if prior.ID != requestID || prior.MeetingID != id || prior.State != "failed" || prior.CitationVersion != record.CitationVersion || !reflect.DeepEqual(prior.Input, record.Input) {
 			return view, errors.New("retained recovery audit identity or source mismatch")
 		}
 	}
@@ -172,7 +172,13 @@ func recoverRecap(ctx context.Context, p paths, id, requestID string) (recapView
 	if err := validateRecoveryEvidence(id, record, snapshot); err != nil {
 		return view, err
 	}
-	title, markdown, err := renderRecap(runner.Text, snapshot)
+	switch record.CitationVersion {
+	case legacyCitations, aliasCitationsV1:
+	default:
+		return view, errors.New("unsupported retained recap citation version")
+	}
+	evidence := newCitationEvidence(snapshot, record.CitationVersion)
+	title, markdown, err := renderRecap(runner.Text, snapshot, evidence)
 	if err != nil {
 		return view, fmt.Errorf("retained recap remains invalid: %w", err)
 	}

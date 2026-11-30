@@ -81,7 +81,7 @@ func TestRecapJobQueuedGeneratingReadyAndEnqueueDeduplicates(t *testing.T) {
 	p, note := recapTestFixture(t)
 	before := readTitleTest(t, note.Path)
 	started, release := filepath.Join(p.home, "started"), filepath.Join(p.home, "release")
-	recapTestRunner(t, p, recapTestResponse("Friday is tentative. [[passage:system-1]]"), "touch '"+started+"'\nwhile [ ! -f '"+release+"' ]; do sleep 0.02; done", 5)
+	recapTestRunner(t, p, recapTestResponse("Friday is tentative. [[passage:P002]]"), "touch '"+started+"'\nwhile [ ! -f '"+release+"' ]; do sleep 0.02; done", 5)
 	oldStart := startRecapWorker
 	t.Cleanup(func() { startRecapWorker = oldStart })
 	launches := 0
@@ -194,7 +194,7 @@ exit 1
 	oldStart := startRecapWorker
 	t.Cleanup(func() { startRecapWorker = oldStart })
 	startRecapWorker = func(paths, string, meetingNote, *os.File) error { return nil }
-	recapTestRunner(t, p, recapTestResponse("Friday is tentative. [[passage:system-1]]"), "", 3)
+	recapTestRunner(t, p, recapTestResponse("Friday is tentative. [[passage:P002]]"), "", 3)
 	if err := enqueueRecap(p, note.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestRecapJobSnapshotFallbackWarningPersists(t *testing.T) {
 func TestRecapJobCancelStopsProviderAndDoesNotRetry(t *testing.T) {
 	p, note := recapTestFixture(t)
 	started := filepath.Join(p.home, "started")
-	recapTestRunner(t, p, recapTestResponse("Friday is tentative. [[passage:system-1]]"), "touch '"+started+"'\nsleep 30", 60)
+	recapTestRunner(t, p, recapTestResponse("Friday is tentative. [[passage:P002]]"), "touch '"+started+"'\nsleep 30", 60)
 	queuedRecapTestJob(t, note)
 	done := make(chan error, 1)
 	go func() { done <- runRecapWorker(p, []string{"--meeting", note.ID}) }()
@@ -339,7 +339,7 @@ func TestRecapSnapshotRefreshesRenamedAssociation(t *testing.T) {
 func TestRecapSnapshotWaitsForWorkspaceLaunchAndReleasesBeforeProvider(t *testing.T) {
 	p, note := recapTestFixture(t)
 	started, release := filepath.Join(p.home, "provider-started"), filepath.Join(p.home, "provider-release")
-	recapTestRunner(t, p, recapTestResponse("Friday is tentative. [[passage:system-1]]"), "touch '"+started+"'\nwhile [ ! -f '"+release+"' ]; do sleep 0.02; done", 5)
+	recapTestRunner(t, p, recapTestResponse("Friday is tentative. [[passage:P002]]"), "touch '"+started+"'\nwhile [ ! -f '"+release+"' ]; do sleep 0.02; done", 5)
 	workspace, err := lifecycleLock(p)
 	if err != nil {
 		t.Fatal(err)

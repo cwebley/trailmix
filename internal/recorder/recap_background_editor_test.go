@@ -20,7 +20,7 @@ func TestBackgroundRecapEditorPickup(t *testing.T) {
 	t.Setenv("TRAILMIX_HOME", p.home)
 	original := string(readTitleTest(t, note.Path))
 	countPath := filepath.Join(p.home, "provider-count")
-	recapTestRunner(t, p, recapTestResponse("Friday remains tentative. [[passage:system-1]]"), "printf 'request\\n' >> '"+countPath+"'", 5)
+	recapTestRunner(t, p, recapTestResponse("Friday remains tentative. [[passage:P002]]"), "printf 'request\\n' >> '"+countPath+"'", 5)
 	cli := filepath.Join(p.home, "trailmix")
 	build := exec.Command("go", "build", "-o", cli, "./cmd/trailmix")
 	build.Dir = "../.."

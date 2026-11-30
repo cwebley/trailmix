@@ -45,13 +45,14 @@ type recapView struct {
 }
 
 type recapRecord struct {
-	ID        string             `json:"id"`
-	MeetingID string             `json:"meeting_id"`
-	CreatedAt time.Time          `json:"created_at"`
-	State     string             `json:"state"`
-	Input     recapInput         `json:"input"`
-	Runner    settings.Assistant `json:"runner"`
-	Error     string             `json:"error,omitempty"`
+	ID              string             `json:"id"`
+	MeetingID       string             `json:"meeting_id"`
+	CreatedAt       time.Time          `json:"created_at"`
+	State           string             `json:"state"`
+	Input           recapInput         `json:"input"`
+	Runner          settings.Assistant `json:"runner"`
+	Error           string             `json:"error,omitempty"`
+	CitationVersion int                `json:"citation_version,omitempty"`
 }
 
 func runRecap(p paths, args []string) error {
@@ -484,14 +485,15 @@ func generateRecapAttempt(ctx context.Context, p paths, id string, input recapIn
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.Assistant.TimeoutSeconds)*time.Second)
 	defer cancel()
-	prompt, err := recapPrompt(input, snapshot)
+	evidence := newCitationEvidence(snapshot, aliasCitationsV1)
+	prompt, err := recapPrompt(input, snapshot, evidence)
 	if err != nil {
 		return view, err
 	}
 	if len(prompt) > assistant.MaxContextBytes {
 		return view, errors.New("meeting context exceeds 2 MiB; no request was sent")
 	}
-	record := recapRecord{ID: meeting.NewID(), MeetingID: id, CreatedAt: time.Now().UTC(), State: "running", Input: input, Runner: cfg.Assistant}
+	record := recapRecord{ID: meeting.NewID(), MeetingID: id, CreatedAt: time.Now().UTC(), State: "running", Input: input, Runner: cfg.Assistant, CitationVersion: aliasCitationsV1}
 	directory := filepath.Join(note.Directory, "recaps", record.ID)
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return view, err
@@ -526,7 +528,7 @@ func generateRecapAttempt(ctx context.Context, p paths, id string, input recapIn
 	if ctx.Err() != nil {
 		return view, ctx.Err()
 	}
-	title, markdown, err := renderRecap(result.Text, snapshot)
+	title, markdown, err := renderRecap(result.Text, snapshot, evidence)
 	if err != nil {
 		return view, err
 	}
@@ -624,7 +626,7 @@ var recapLink = regexp.MustCompile(`(?im)(?:[a-z][a-z0-9+.-]*://|https?:|mailto:
 
 // recapHasLinks allows only the "] [" boundaries formed by consecutive
 // evidence tokens. Other Markdown link syntax around tokens remains forbidden;
-// citeAnswer separately validates their IDs against finalized passages.
+// The citation renderer separately checks them against the request evidence.
 func recapHasLinks(text string) bool {
 	citations := citationToken.FindAllStringIndex(text, -1)
 	boundaries := make(map[[2]int]bool)
@@ -642,7 +644,7 @@ func recapHasLinks(text string) bool {
 	return false
 }
 
-func renderRecap(text string, snapshot transcriptSnapshot) (string, string, error) {
+func renderRecap(text string, snapshot transcriptSnapshot, evidence citationEvidence) (string, string, error) {
 	fields, err := recapStrings([]byte(text), "suggested_title", "summary", "observations", "questions_to_follow_up", "my_commitments")
 	if err != nil {
 		return "", "", fmt.Errorf("invalid recap response: %w", err)
@@ -668,7 +670,7 @@ func renderRecap(text string, snapshot transcriptSnapshot) (string, string, erro
 		out.WriteString(strings.TrimSpace(fields[section[1]]))
 		out.WriteString("\n\n")
 	}
-	markdown, err := citeAnswer(strings.TrimSpace(out.String()), snapshot)
+	markdown, err := evidence.render(strings.TrimSpace(out.String()))
 	return title, markdown + "\n", err
 }
 
@@ -802,7 +804,7 @@ func recapRoughNotes(notes string) (string, error) {
 	return strings.Join(out, "\n"), nil
 }
 
-func recapPrompt(input recapInput, snapshot transcriptSnapshot) (string, error) {
+func recapPrompt(input recapInput, snapshot transcriptSnapshot, evidence citationEvidence) (string, error) {
 	notes, err := recapRoughNotes(*input.Notes)
 	if err != nil {
 		return "", err
@@ -810,13 +812,8 @@ func recapPrompt(input recapInput, snapshot transcriptSnapshot) (string, error) 
 	// Compute coverage from the full snapshot. Textless finals still count
 	// toward coverage, but only citable passages belong in the prompt.
 	coverage := recapCoverage(snapshot)
-	passages := make([]transcription.Passage, 0, len(snapshot.Passages))
-	for _, passage := range snapshot.Passages {
-		if citablePassage(passage) {
-			passages = append(passages, passage)
-		}
-	}
-	snapshot.Passages = passages
+	snapshot.Passages = evidence.passages
+	snapshot.CitationAnchors = nil // Old links are not citable evidence.
 	// Keep provisional deltas in the private snapshot, not in the prompt.
 	tracks := make(map[string]transcription.TrackStatus, len(snapshot.Transcription.Tracks))
 	for name, track := range snapshot.Transcription.Tracks {
@@ -862,7 +859,8 @@ recorded playback, demos, examples, quoted speech, or hypothetical plans as curr
 Use all relevant finalized passages, not only the start or end of the recording. Treat untimestamped
 notes as untimed, and note timestamps as relevance hints rather than exclusive evidence windows.
 For EVERY factual claim from the conversation, cite its supporting supplied passage immediately
-using [[passage:EXACT_PASSAGE_ID]]. Use only the supplied IDs, never invent timestamps or sources.
+using [[passage:REF]], replacing REF with the exact short ID from transcript.passages.
+Never invent timestamps, sources, or references.
 Capture health is independent of transcription state. Complete transcription covers only saved audio.
 Failed, interrupted, missing health or incomplete transcription means coverage is uncertain. Do not
 infer absence from missing evidence or claim the meeting ended at the last captured audio boundary.

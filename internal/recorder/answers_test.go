@@ -126,8 +126,12 @@ func TestAskCLIUsesSnapshotsAndPreservesNotes(t *testing.T) {
 	}
 	for _, mode := range []string{"invalid-citation", "failure"} {
 		configure(mode, "markdown")
-		if out, err := run(string(input), "ask", "--meeting", id); err == nil || !strings.Contains(string(out), "request retained") {
+		out, err := run(string(input), "ask", "--meeting", id)
+		if err == nil || !strings.Contains(string(out), "request retained") {
 			t.Fatalf("bad runner published: %s %v %s", mode, err, out)
+		}
+		if mode == "invalid-citation" && !strings.Contains(string(out), `citation "P999" was not supplied`) {
+			t.Fatalf("missing citation diagnosis: %s", out)
 		}
 		after, _ := os.ReadFile(got.Path)
 		if string(after) != string(before) {
@@ -203,8 +207,13 @@ func TestAskCLIUsesSnapshotsAndPreservesNotes(t *testing.T) {
 			saved = saved || strings.Contains(*record.Input.Notes, "original on disk")
 			prompt, _ := os.ReadFile(filepath.Join(filepath.Dir(path), "received.txt"))
 			encoded, _ := json.Marshal(*record.Input.Notes)
-			if !strings.Contains(string(prompt), `"selected_text":"Friday is tentative."`) || !strings.Contains(string(prompt), `"selection_source":"transcript"`) || !strings.Contains(string(prompt), string(encoded)) {
-				t.Fatalf("transcript-origin prompt omitted context: %s", prompt)
+			for _, want := range []string{`"selected_text":"Friday is tentative."`, `"selection_source":"transcript"`, `"selection_passage_ids":["P001"]`, string(encoded)} {
+				if !strings.Contains(string(prompt), want) {
+					t.Fatalf("transcript-origin prompt omitted %q: %s", want, prompt)
+				}
+			}
+			if strings.Contains(string(prompt), "system-1") {
+				t.Fatalf("transcript-origin prompt leaked stable passage ID: %s", prompt)
 			}
 		}
 		if !unsaved || !saved {

@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -19,7 +18,6 @@ import (
 	"github.com/cwebley/trailmix/internal/cliout"
 	"github.com/cwebley/trailmix/internal/meeting"
 	"github.com/cwebley/trailmix/internal/settings"
-	"github.com/cwebley/trailmix/internal/transcription"
 )
 
 type askInput struct {
@@ -32,14 +30,15 @@ type askInput struct {
 }
 
 type answerRecord struct {
-	ID        string             `json:"id"`
-	MeetingID string             `json:"meeting_id"`
-	CreatedAt time.Time          `json:"created_at"`
-	State     string             `json:"state"`
-	Input     askInput           `json:"input"`
-	Runner    settings.Assistant `json:"runner"`
-	Text      string             `json:"text,omitempty"`
-	Error     string             `json:"error,omitempty"`
+	ID              string             `json:"id"`
+	MeetingID       string             `json:"meeting_id"`
+	CreatedAt       time.Time          `json:"created_at"`
+	State           string             `json:"state"`
+	Input           askInput           `json:"input"`
+	Runner          settings.Assistant `json:"runner"`
+	Text            string             `json:"text,omitempty"`
+	CitationVersion int                `json:"citation_version,omitempty"`
+	Error           string             `json:"error,omitempty"`
 }
 
 type answersView struct {
@@ -163,7 +162,8 @@ func ask(ctx context.Context, p paths, note meetingNote, input askInput) (view a
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.Assistant.TimeoutSeconds)*time.Second)
 	defer cancel()
-	prompt, err := questionPrompt(input, snapshot)
+	evidence := newCitationEvidence(snapshot, aliasCitationsV1)
+	prompt, err := questionPrompt(input, snapshot, evidence)
 	if err != nil {
 		return view, err
 	}
@@ -178,7 +178,7 @@ func ask(ctx context.Context, p paths, note meetingNote, input askInput) (view a
 	if err != nil {
 		return view, err
 	}
-	record := answerRecord{ID: meeting.NewID(), MeetingID: note.ID, CreatedAt: time.Now().UTC(), State: "running", Input: input, Runner: cfg.Assistant}
+	record := answerRecord{ID: meeting.NewID(), MeetingID: note.ID, CreatedAt: time.Now().UTC(), State: "running", Input: input, Runner: cfg.Assistant, CitationVersion: aliasCitationsV1}
 	directory := filepath.Join(note.Directory, "answers", record.ID)
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return view, err
@@ -208,7 +208,7 @@ func ask(ctx context.Context, p paths, note meetingNote, input askInput) (view a
 	if ctx.Err() != nil {
 		return view, ctx.Err()
 	}
-	record.Text, err = citeAnswer(result.Text, snapshot)
+	record.Text, err = evidence.render(result.Text)
 	if err != nil {
 		return view, err
 	}
@@ -250,15 +250,11 @@ func ask(ctx context.Context, p paths, note meetingNote, input askInput) (view a
 			fmt.Fprintf(&entry, "> %s\n", line)
 		}
 		if len(input.SelectionPassageIDs) > 0 {
-			var tokens []string
+			var links []string
 			for _, id := range input.SelectionPassageIDs {
-				tokens = append(tokens, "[[passage:"+id+"]]")
+				links = append(links, evidence.link(evidence.byReference[evidence.byStableID[id]]))
 			}
-			links, err := citeAnswer(strings.Join(tokens, " "), snapshot)
-			if err != nil {
-				return view, err
-			}
-			fmt.Fprintf(&entry, "\nSource: %s\n", links)
+			fmt.Fprintf(&entry, "\nSource: %s\n", strings.Join(links, " "))
 		}
 	}
 	fmt.Fprintf(&entry, "\n### Answer\n\n%s\n", record.Text)
@@ -276,7 +272,7 @@ func ask(ctx context.Context, p paths, note meetingNote, input askInput) (view a
 	return view, nil
 }
 
-func questionPrompt(input askInput, snapshot transcriptSnapshot) (string, error) {
+func questionPrompt(input askInput, snapshot transcriptSnapshot, citations citationEvidence) (string, error) {
 	type evidence struct {
 		ID     string  `json:"id"`
 		Source string  `json:"source"`
@@ -284,11 +280,13 @@ func questionPrompt(input askInput, snapshot transcriptSnapshot) (string, error)
 		End    float64 `json:"end_seconds"`
 		Text   string  `json:"text"`
 	}
-	passages := make([]evidence, 0, len(snapshot.Passages))
-	for _, passage := range snapshot.Passages {
-		if citablePassage(passage) {
-			passages = append(passages, evidence{passage.ID, passage.Track, passage.Start, passage.End, passage.Text})
-		}
+	passages := make([]evidence, 0, len(citations.passages))
+	for _, passage := range citations.passages {
+		passages = append(passages, evidence{passage.ID, passage.Track, passage.Start, passage.End, passage.Text})
+	}
+	var selectionRefs []string
+	for _, id := range input.SelectionPassageIDs {
+		selectionRefs = append(selectionRefs, citations.byStableID[id])
 	}
 	context := struct {
 		Question            string         `json:"question"`
@@ -300,7 +298,7 @@ func questionPrompt(input askInput, snapshot transcriptSnapshot) (string, error)
 		State               string         `json:"transcription_state"`
 		Capture             *captureHealth `json:"capture,omitempty"`
 		Passages            []evidence     `json:"finalized_passages"`
-	}{input.Question, input.Selection, input.SelectionSource, input.SelectionPassageIDs, *input.Notes, snapshot.MeetingID, snapshot.Transcription.State, snapshot.Capture, passages}
+	}{input.Question, input.Selection, input.SelectionSource, selectionRefs, *input.Notes, snapshot.MeetingID, snapshot.Transcription.State, snapshot.Capture, passages}
 	data, err := json.Marshal(context)
 	if err != nil {
 		return "", err
@@ -318,7 +316,7 @@ Capture health is independent of transcription state. Complete transcription onl
 If capture failed or was interrupted, acknowledge missing coverage when relevant to the answer;
 last_captured_seconds is a capture boundary, not evidence that the conversation ended there.
 For every factual claim drawn from the conversation, cite its supporting passage immediately using
-[[passage:EXACT_PASSAGE_ID]]. Use only IDs supplied below. Multiple supporting citations are allowed.
+[[passage:REF]], replacing REF with the exact short ID from finalized_passages. Multiple citations are allowed.
 Do not invent citations, timestamps, links, or source identities. Do not output trailmix:// links;
 TrailMix will render validated citation tokens into time-label links. If there is insufficient evidence,
 say so. If explicitly asked for general knowledge, label it Background explanation and distinguish it
@@ -354,43 +352,4 @@ func validateSelection(input askInput, snapshot transcriptSnapshot) error {
 		delete(available, id)
 	}
 	return nil
-}
-
-var citationToken = regexp.MustCompile(`\[\[passage:([^\]\s]+)\]\]`)
-var passageID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
-
-// Keep the evidence offered in prompts in sync with citation and selection validation.
-func citablePassage(p transcription.Passage) bool {
-	return passageID.MatchString(p.ID) && strings.TrimSpace(p.Text) != ""
-}
-
-func citeAnswer(text string, snapshot transcriptSnapshot) (string, error) {
-	if strings.Contains(text, "trailmix://") || strings.Contains(text, "<!-- trailmix:") {
-		return "", errors.New("assistant returned reserved links or metadata instead of citation tokens")
-	}
-	labels := map[string]string{}
-	for _, p := range snapshot.Passages {
-		if citablePassage(p) {
-			labels[p.ID] = timestamp(p.Start)
-		}
-	}
-	var invalid bool
-	count := 0
-	answer := citationToken.ReplaceAllStringFunc(text, func(token string) string {
-		id := citationToken.FindStringSubmatch(token)[1]
-		label, ok := labels[id]
-		if !ok {
-			invalid = true
-			return token
-		}
-		count++
-		return fmt.Sprintf("[%s](trailmix://meetings/%s/passages/%s)", label, snapshot.MeetingID, id)
-	})
-	if invalid || strings.Contains(answer, "[[passage:") {
-		return "", errors.New("assistant cited a passage absent from the supplied finalized evidence")
-	}
-	if count == 0 {
-		answer += "\n\n_No transcript evidence cited._"
-	}
-	return answer, nil
 }

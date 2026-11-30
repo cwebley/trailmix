@@ -33,7 +33,7 @@ func recapTestWrite(t *testing.T, path, text string, mode os.FileMode) {
 func recapTestResponse(summary string) string {
 	data, _ := json.Marshal(map[string]string{
 		"suggested_title": "Friday planning", "summary": summary,
-		"observations":           "Friday is tentative. [[passage:system-1]]",
+		"observations":           "Friday is tentative. [[passage:P002]]",
 		"questions_to_follow_up": "Notes question: who will confirm the date?",
 		"my_commitments":         "No personal commitments are supported by the supplied evidence.",
 	})
@@ -78,7 +78,7 @@ func recapTestFixture(t *testing.T) (paths, meetingNote) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	recapTestRunner(t, p, recapTestResponse("Friday remains tentative. [[passage:system-1]]"), "", 5)
+	recapTestRunner(t, p, recapTestResponse("Friday remains tentative. [[passage:P002]]"), "", 5)
 	return p, note
 }
 
@@ -227,7 +227,7 @@ func TestRecapResponseValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	good := recapTestResponse("Friday is tentative. [[passage:system-1]]")
+	good := recapTestResponse("Friday is tentative. [[passage:P002]]")
 	for name, response := range map[string]string{
 		"unknown field":   strings.Replace(good, `"summary":`, `"extra":"bad","summary":`, 1),
 		"duplicate field": strings.Replace(good, `"summary":`, `"summary":"bad","summary":`, 1),
@@ -242,16 +242,16 @@ func TestRecapResponseValidation(t *testing.T) {
 		"raw citation link": recapTestResponse("[01:02](trailmix://meetings/x/passages/x)"),
 		"web link":          recapTestResponse("https://example.com"), "other link": recapTestResponse("[a](relative.md)"),
 		"reference link":  recapTestResponse("A claim\n[x]: relative.md"),
-		"missing passage": recapTestResponse("Claim [[passage:missing]]"), "malformed citation": recapTestResponse("Claim [[passage:system-1"),
+		"missing passage": recapTestResponse("Claim [[passage:missing]]"), "malformed citation": recapTestResponse("Claim [[passage:P002"),
 		"empty": recapTestResponse("   "),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, _, err := renderRecap(response, snapshot); err == nil {
+			if _, _, err := renderRecap(response, snapshot, newCitationEvidence(snapshot, aliasCitationsV1)); err == nil {
 				t.Fatal("accepted", response)
 			}
 		})
 	}
-	title, markdown, err := renderRecap(good, snapshot)
+	title, markdown, err := renderRecap(good, snapshot, newCitationEvidence(snapshot, aliasCitationsV1))
 	if err != nil || title != "Friday planning" || strings.Contains(markdown, "Coverage notice") {
 		t.Fatalf("valid recap: %s %s %v", title, markdown, err)
 	}
@@ -270,10 +270,10 @@ func TestRecapAdjacentCitationsAreNotReferenceLinks(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, key := range []string{"summary", "observations", "questions_to_follow_up", "my_commitments"} {
-				fields[key] = "Supported text. [[passage:system-1]]" + separator + "[[passage:microphone-1]]"
+				fields[key] = "Supported text. [[passage:P002]]" + separator + "[[passage:P001]]"
 			}
 			response, _ := json.Marshal(fields)
-			_, markdown, err := renderRecap(string(response), snapshot)
+			_, markdown, err := renderRecap(string(response), snapshot, newCitationEvidence(snapshot, aliasCitationsV1))
 			if err != nil {
 				t.Fatalf("adjacent valid citations rejected: %v", err)
 			}
@@ -283,13 +283,13 @@ func TestRecapAdjacentCitationsAreNotReferenceLinks(t *testing.T) {
 				}
 			}
 			for _, invalid := range []string{
-				"[[passage:missing]]", "[[passage:bad/id]]", "[[passage:system-1",
+				"[[passage:missing]]", "[[passage:bad/id]]", "[[passage:P002",
 				"[label][reference]", "[label](relative.md)", "\n[reference]: relative.md", "https://example.com",
-				"[label][[passage:system-1]]", "[[passage:system-1]][reference]", "[[passage:system-1]](relative.md)",
+				"[label][[passage:P002]]", "[[passage:P002]][reference]", "[[passage:P002]](relative.md)",
 			} {
-				fields["questions_to_follow_up"] = "[[passage:system-1]] " + invalid
+				fields["questions_to_follow_up"] = "[[passage:P002]] " + invalid
 				response, _ = json.Marshal(fields)
-				if _, _, err := renderRecap(string(response), snapshot); err == nil {
+				if _, _, err := renderRecap(string(response), snapshot, newCitationEvidence(snapshot, aliasCitationsV1)); err == nil {
 					t.Fatalf("adjacent-citation exception allowed invalid content: %s", invalid)
 				}
 			}
@@ -307,7 +307,7 @@ func TestRecapPromptExcludesUnfinalizedText(t *testing.T) {
 	track.Provisional = map[string]string{"unfinished": "UNFINALIZED_COMMITMENT_DO_NOT_USE"}
 	snapshot.Transcription.Tracks["microphone"] = track
 	notes := string(readTitleTest(t, note.Path))
-	prompt, err := recapPrompt(recapInput{Notes: &notes}, snapshot)
+	prompt, err := recapPrompt(recapInput{Notes: &notes}, snapshot, newCitationEvidence(snapshot, aliasCitationsV1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,20 +340,27 @@ func TestAssistantPromptsExcludeTextlessPassages(t *testing.T) {
 		name   string
 		prompt func() (string, error)
 	}{
-		{"recap", func() (string, error) { return recapPrompt(recapInput{Notes: &notes}, snapshot) }},
-		{"question", func() (string, error) { return questionPrompt(askInput{Notes: &notes}, snapshot) }},
+		{"recap", func() (string, error) {
+			return recapPrompt(recapInput{Notes: &notes}, snapshot, newCitationEvidence(snapshot, aliasCitationsV1))
+		}},
+		{"question", func() (string, error) {
+			return questionPrompt(askInput{Notes: &notes}, snapshot, newCitationEvidence(snapshot, aliasCitationsV1))
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prompt, err := tc.prompt()
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, id := range []string{"system-000000000000", "system-whitespace"} {
+			for _, id := range []string{"system-000000000000", "system-whitespace", "system-1", "microphone-1"} {
 				if strings.Contains(prompt, id) {
-					t.Errorf("textless passage %q leaked into the prompt", id)
+					t.Errorf("stable ID %q leaked into the prompt", id)
 				}
 			}
-			for _, want := range []string{`"id":"system-1"`, "Friday is tentative.", "only silent samples received"} {
+			if strings.Contains(prompt, `"id":"P003"`) {
+				t.Error("blank passages received aliases")
+			}
+			for _, want := range []string{`"id":"P002"`, "Friday is tentative.", "only silent samples received"} {
 				if !strings.Contains(prompt, want) {
 					t.Errorf("prompt lost %q", want)
 				}
@@ -363,7 +370,7 @@ func TestAssistantPromptsExcludeTextlessPassages(t *testing.T) {
 	if !reflect.DeepEqual(snapshot.Passages, original) {
 		t.Fatal("prompt filtering changed the retained source passages")
 	}
-	if _, _, err := renderRecap(recapTestResponse("Claim [[passage:system-000000000000]]"), snapshot); err == nil {
+	if _, _, err := renderRecap(recapTestResponse("Claim [[passage:P003]]"), snapshot, newCitationEvidence(snapshot, aliasCitationsV1)); err == nil {
 		t.Fatal("recap accepted a citation to a textless passage")
 	}
 }
@@ -442,7 +449,7 @@ func TestRecapCoverageDoesNotInjectMarkdown(t *testing.T) {
 	snapshot.Capture.State = "failed"
 	snapshot.Capture.Error = "microphone unplugged\n\n## Injected\n<!-- trailmix: recap begin --> [[passage:missing]] trailmix://bad"
 	snapshot.Capture.Warnings = []string{"[bad](https://example.com)"}
-	_, markdown, err := renderRecap(recapTestResponse("Friday is tentative. [[passage:system-1]]"), snapshot)
+	_, markdown, err := renderRecap(recapTestResponse("Friday is tentative. [[passage:P002]]"), snapshot, newCitationEvidence(snapshot, aliasCitationsV1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,13 +540,17 @@ func TestRecapFailureRetentionAndLatest(t *testing.T) {
 	}
 	for name, commands := range map[string]string{"runner": "exit 19", "timeout": "sleep 10", "citation": "", "unclosed fence": ""} {
 		t.Run(name, func(t *testing.T) {
-			response := recapTestResponse("Bad [[passage:missing]]")
+			response := recapTestResponse("Friday is tentative. [[passage:P002]] Bad [[passage:P999]]")
 			if name == "unclosed fence" {
 				response = recapTestResponse("Some summary\n```")
 			}
 			recapTestRunner(t, p, response, commands, 1)
-			if _, err := generateRecap(context.Background(), p, note.ID, recapInput{}, false); err == nil || !strings.Contains(err.Error(), "request retained") {
+			_, err := generateRecap(context.Background(), p, note.ID, recapInput{}, false)
+			if err == nil || !strings.Contains(err.Error(), "request retained") {
 				t.Fatalf("failure not retained: %v", err)
+			}
+			if name == "citation" && !strings.Contains(err.Error(), `citation "P999" was not supplied`) {
+				t.Fatalf("missing citation diagnosis: %v", err)
 			}
 			latest, err := latestRecap(context.Background(), p, note.ID)
 			if err != nil || latest != prior {
@@ -584,7 +595,7 @@ func recapTestAwait(t *testing.T, path string) {
 func TestRecapAutoSerializesAndRenameDoesNotBlock(t *testing.T) {
 	p, note := recapTestFixture(t)
 	started, release := filepath.Join(p.home, "started"), filepath.Join(p.home, "release")
-	recapTestRunner(t, p, recapTestResponse("Friday remains tentative. [[passage:system-1]]"), "touch '"+started+"'\nwhile [ ! -f '"+release+"' ]; do sleep 0.02; done", 5)
+	recapTestRunner(t, p, recapTestResponse("Friday remains tentative. [[passage:P002]]"), "touch '"+started+"'\nwhile [ ! -f '"+release+"' ]; do sleep 0.02; done", 5)
 	var views [2]recapView
 	var errs [2]error
 	var wg sync.WaitGroup
@@ -639,7 +650,7 @@ func TestRecapCancellationDoesNotPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	started, release := filepath.Join(p.home, "started"), filepath.Join(p.home, "release")
-	recapTestRunner(t, p, recapTestResponse("Friday [[passage:system-1]]"), "touch '"+started+"'\nwhile [ ! -f '"+release+"' ]; do sleep 0.02; done", 5)
+	recapTestRunner(t, p, recapTestResponse("Friday [[passage:P002]]"), "touch '"+started+"'\nwhile [ ! -f '"+release+"' ]; do sleep 0.02; done", 5)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)

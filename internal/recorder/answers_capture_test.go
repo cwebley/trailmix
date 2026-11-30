@@ -9,11 +9,12 @@ import (
 
 func TestQuestionPromptIncludesCaptureFailureWithCompleteTranscription(t *testing.T) {
 	seconds := 565.8
-	prompt, err := questionPrompt(askInput{Question: "What happened in the orientation?", Notes: ptr("rough notes")}, transcriptSnapshot{
+	snapshot := transcriptSnapshot{
 		MeetingID:     "0123456789abcdef0123456789abcdef",
 		Transcription: transcription.Status{State: "complete"},
 		Capture:       &captureHealth{State: "failed", Error: "No display available", LastCapturedSeconds: &seconds},
-	})
+	}
+	prompt, err := questionPrompt(askInput{Question: "What happened in the orientation?", Notes: ptr("rough notes")}, snapshot, newCitationEvidence(snapshot, aliasCitationsV1))
 	if err != nil {
 		t.Fatal(err)
 	}

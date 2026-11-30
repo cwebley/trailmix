@@ -37,7 +37,7 @@ func TestAutoTitleRejectsMetadataInSuggestedTitle(t *testing.T) {
 		}
 		response["suggested_title"] = title
 		data, _ := json.Marshal(response)
-		if _, _, err := renderRecap(string(data), transcriptSnapshot{}); err == nil {
+		if _, _, err := renderRecap(string(data), transcriptSnapshot{}, newCitationEvidence(transcriptSnapshot{}, aliasCitationsV1)); err == nil {
 			t.Fatalf("render accepted metadata title %q", title)
 		}
 	}

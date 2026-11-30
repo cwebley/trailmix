@@ -23,7 +23,7 @@ func TestAutomaticTitleAfterEditorExit(t *testing.T) {
 	p, before := recapTestFixture(t)
 	t.Setenv("TRAILMIX_HOME", p.home)
 	countPath := filepath.Join(p.home, "provider-count")
-	recapTestRunner(t, p, recapTestResponse("Friday remains tentative. [[passage:system-1]]"), "printf 'request\\n' >> '"+countPath+"'", 5)
+	recapTestRunner(t, p, recapTestResponse("Friday remains tentative. [[passage:P002]]"), "printf 'request\\n' >> '"+countPath+"'", 5)
 	autoTitleTestEnable(t)
 	cli := filepath.Join(p.home, "trailmix")
 	build := exec.Command("go", "build", "-o", cli, "./cmd/trailmix")

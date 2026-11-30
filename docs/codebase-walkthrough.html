@@ -635,17 +635,10 @@ transcription/
     <li><code>ask.lua</code> pipes <code>{"question", "notes", "note_path", "selection"}</code> into <code>trailmix ask --meeting ID</code>.</li>
     <li><code>answers.go: ask</code> checks that the note snapshot carries this meeting's marker, reads the finalized transcript, and builds a prompt: fixed instructions plus a JSON blob of notes and passages (<code>questionPrompt</code>).</li>
     <li><code>assistant.Run</code> launches the configured command (default <code>opencode run --format json --agent trailmix-ask</code>) with the prompt on stdin, in its own process group, with a timeout and a 4 MiB output cap. For OpenCode it injects a <strong>deny-all agent</strong> with a random name, so the assistant can't run tools or edit files.</li>
-    <li>The model is told to cite with <code>[[passage:ID]]</code>. <code>citeAnswer</code> rejects the answer if any cited ID isn't in the supplied evidence, then rewrites valid tokens into links like <code>[04:12](trailmix://meetings/&lt;id&gt;/passages/&lt;pid&gt;)</code>.</li>
+    <li>The model cites short references like <code>[[passage:P017]]</code>. The renderer in <code>citations.go</code> resolves them against the request's finalized, nonblank passages. It rejects unknown or malformed references and turns valid ones into links like <code>[04:12](trailmix://meetings/&lt;id&gt;/passages/&lt;pid&gt;)</code>, using the stable passage ID.</li>
     <li>The answer is appended to the <code>.answers.md</code> sidecar beside the note, and the exact prompt, raw runner output, and an <code>answer.json</code> record are saved under <code>answers/&lt;answer-id&gt;/</code> in the recording directory. The result goes back to Neovim as JSON. <code>ask.lua</code> shows it in the panel; <code>gf</code> on a link opens the transcript at that passage.</li>
   </ol>
-<pre><span class="c">// answers.go: citations are validated, not trusted</span>
-answer := citationToken.ReplaceAllStringFunc(text, <span class="k">func</span>(token) {
-    id := ...
-    label, ok := labels[id]           <span class="c">// only finalized, non-empty passages</span>
-    <span class="k">if</span> !ok { invalid = <span class="k">true</span> }
-    <span class="k">return</span> "[" + label + "](trailmix://meetings/" + meeting + "/passages/" + id + ")"
-})
-<span class="k">if</span> invalid { <span class="k">return</span> error("assistant cited a passage absent from the supplied finalized evidence") }</pre>
+  <p>Recap uses the same citation renderer. Offline recap recovery reconstructs the references from the saved transcript and request version, not the current transcript. Older requests still use stable passage IDs.</p>
 </section>
 
 <!-- 13 -->

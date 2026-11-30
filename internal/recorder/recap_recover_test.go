@@ -14,13 +14,12 @@ import (
 	"github.com/cwebley/trailmix/internal/meeting"
 )
 
-// Model the old adjacent-citation validation failure using one local fake
-// assistant call. Its retained request, runner output and evidence are real
-// generation artifacts, but neither result nor latest was published then.
+// Keep real generation artifacts from a fake assistant, but simulate a
+// failed request that didn't publish a result.
 func recapRecoveryFixture(t *testing.T) (paths, meetingNote, recapRecord) {
 	t.Helper()
 	p, note := recapTestFixture(t)
-	recapTestRunner(t, p, recapTestResponse("Tentative planning. [[passage:microphone-1]][[passage:system-1]]"), "", 5)
+	recapTestRunner(t, p, recapTestResponse("Tentative planning. [[passage:P001]][[passage:P002]]"), "", 5)
 	notes := string(readTitleTest(t, note.Path)) + "Exact unsaved notes supplied to the original request.\n"
 	view, err := generateRecap(context.Background(), p, note.ID, recapInput{Notes: &notes, NotePath: note.Path, SourceWarnings: []string{"Original saved-note fallback <notice>."}}, false)
 	if err != nil {
@@ -107,11 +106,36 @@ func TestRecoverRecapReusesRetainedResponseAndEvidence(t *testing.T) {
 	}
 }
 
+func TestRecoverLegacyRecapWithStableCitations(t *testing.T) {
+	p, note, record := recapRecoveryFixture(t)
+	dir := filepath.Join(note.Directory, "recaps", record.ID)
+	// Older requests had no citation_version field and used stable IDs.
+	record.CitationVersion = legacyCitations
+	if err := meeting.WriteJSON(filepath.Join(dir, "request.json"), record); err != nil {
+		t.Fatal(err)
+	}
+	response := recapTestResponse("Tentative planning. [[passage:P001]][[passage:P002]]")
+	response = strings.NewReplacer("P001", "microphone-1", "P002", "system-1").Replace(response)
+	if err := meeting.WriteJSON(filepath.Join(dir, "runner.json"), assistant.Result{Text: response}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := recoverRecap(context.Background(), p, note.ID, record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(view.Markdown, "/passages/microphone-1)") || !strings.Contains(view.Markdown, "/passages/system-1)") {
+		t.Fatalf("lost legacy citations: %s", view.Markdown)
+	}
+	if recapRequestCount(t, note) != 1 {
+		t.Fatal("recovery called the assistant")
+	}
+}
+
 func TestRecoverRecapRejectsInvalidRetainedOutputWithoutPublication(t *testing.T) {
 	for _, response := range []string{
 		recapTestResponse("Unknown. [[passage:absent]]"),
 		recapTestResponse("Read [source](https://example.com)."),
-		recapTestResponse("Read [[passage:system-1]](target)."),
+		recapTestResponse("Read [[passage:P002]](target)."),
 		`{"suggested_title":"Planning","summary":null}`,
 	} {
 		t.Run(response[:min(len(response), 30)], func(t *testing.T) {

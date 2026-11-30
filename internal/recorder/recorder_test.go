@@ -29,9 +29,9 @@ func TestMain(m *testing.M) {
 		_ = os.WriteFile("received.txt", data, 0600)
 		switch os.Args[2] {
 		case "success":
-			fmt.Fprintln(os.Stdout, "The review is tentative. [[passage:system-1]]")
+			fmt.Fprintln(os.Stdout, "The review is tentative. [[passage:P001]]")
 		case "invalid-citation":
-			fmt.Fprintln(os.Stdout, "Invented. [[passage:another-meeting]]")
+			fmt.Fprintln(os.Stdout, "The review is tentative. [[passage:P001]] Invented. [[passage:P999]]")
 		case "failure":
 			fmt.Fprintln(os.Stderr, "fixture runner failed")
 			os.Exit(3)
@@ -48,7 +48,7 @@ func TestMain(m *testing.M) {
 			}
 		case "json":
 			fmt.Fprintln(os.Stdout, `{"type":"step_start"}`)
-			fmt.Fprintln(os.Stdout, `{"type":"text","part":{"text":"The review is tentative. [[passage:system-1]]"}}`)
+			fmt.Fprintln(os.Stdout, `{"type":"text","part":{"text":"The review is tentative. [[passage:P001]]"}}`)
 			fmt.Fprintln(os.Stdout, `{"type":"step_finish"}`)
 		case "json-error":
 			fmt.Fprintln(os.Stdout, `{"type":"text","part":{"text":"A partial answer."}}`)
