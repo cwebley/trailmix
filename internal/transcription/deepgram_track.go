@@ -360,7 +360,10 @@ func (t *deepgramTrack) result(epoch *deepgramEpoch, event deepgramResult) error
 		return nil
 	}
 	if !contained {
-		return errors.New("Deepgram final overlaps existing coverage")
+		// Do not trim text to fit a pending range. Keep existing evidence
+		// and leave uncovered audio pending for a later final.
+		t.r.store.recordOverlappingFinal(t.name)
+		return nil
 	}
 	span := t.captureRange(lo, hi)
 	if !(span.End > span.Start) {

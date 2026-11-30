@@ -64,8 +64,9 @@ func TestDeepgramTrackRequiresSubmittedSamplesAndExplicitFinals(t *testing.T) {
 	conflict := first
 	conflict.Start = .03
 	conflict.Duration = .02
-	if err := d.result(epoch, conflict); err == nil {
-		t.Fatal("accepted overlapping final")
+	apply(conflict) // Unlike the exact repeat, this counts as a conflict.
+	if got := status(); got.OverlappingFinals != 1 || got.Finals != 1 {
+		t.Fatalf("wrong counts after duplicate and conflict: %+v", got)
 	}
 	epoch.submitted = 4800
 	apply(deepgramResult{Start: .05, Duration: .05, Final: true})

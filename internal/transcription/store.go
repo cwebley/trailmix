@@ -45,6 +45,7 @@ type TrackStatus struct {
 	Error                      string            `json:"error,omitempty"`
 	Finals                     int               `json:"finals"`
 	EmptyFinals                int               `json:"empty_finals"`
+	OverlappingFinals          int               `json:"overlapping_finals,omitempty"`
 	Pending                    []Range           `json:"incomplete_ranges,omitempty"`
 	Provisional                map[string]string `json:"provisional,omitempty"`
 	SubmittedSeconds           float64           `json:"submitted_seconds"`
@@ -291,6 +292,14 @@ func (s *store) completed(id string) bool {
 	defer s.mu.Unlock()
 	_, ok := s.finals[id]
 	return ok || s.turns[id].Silence
+}
+
+func (s *store) recordOverlappingFinal(track string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.tracks[track]
+	t.OverlappingFinals++
+	s.tracks[track] = t
 }
 
 func (s *store) state(track, state string, err error) {

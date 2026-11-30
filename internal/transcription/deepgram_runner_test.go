@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -45,12 +46,11 @@ func TestDeepgramPinDoesNotAdmitOpenAIOrRetry(t *testing.T) {
 	}
 }
 
-func TestDeepgramLiveRunnerKeepsUnmentionedAudioPending(t *testing.T) {
+func TestDeepgramLiveRunnerContinuesAfterOverlappingFinal(t *testing.T) {
 	dir := t.TempDir()
 	pinDeepgramFixture(t, dir)
 	mic := queue(t, dir, "microphone")
 	mic.chunk(t, 1, .1, true, false)
-	mic.chunk(t, 3, .1, true, true)
 	queue(t, dir, "system").chunk(t, 2, .1, false, false)
 
 	var peers sync.WaitGroup
@@ -70,7 +70,15 @@ func TestDeepgramLiveRunnerKeepsUnmentionedAudioPending(t *testing.T) {
 		defer conn.Close()
 		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		var pcm []byte
+		writeFinal := func(start, duration float64, text string) bool {
+			result := fmt.Sprintf(`{"type":"Results","channel_index":[0,1],"start":%g,"duration":%g,"is_final":true,"channel":{"alternatives":[{"transcript":%q}]}}`, start, duration, text)
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(result)); err != nil {
+				t.Error(err)
+				return false
+			}
+			return true
+		}
+		var received int
 		for {
 			kind, payload, err := conn.ReadMessage()
 			if err != nil {
@@ -78,23 +86,32 @@ func TestDeepgramLiveRunnerKeepsUnmentionedAudioPending(t *testing.T) {
 				return
 			}
 			if kind == websocket.BinaryMessage {
-				pcm = append(pcm, payload...)
+				received += len(payload)
+				switch received {
+				case 4800:
+					if binary.LittleEndian.Uint16(payload) == 0 {
+						if !writeFinal(0, .1, "") {
+							return
+						}
+					} else if !writeFinal(0, .06, "synthetic final") || !writeFinal(.05, .03, "overlapping final") {
+						return
+					}
+				case 9600:
+					if !writeFinal(.08, .12, "later final") {
+						return
+					}
+				default:
+					t.Errorf("unexpected audio size: %d bytes", received)
+					return
+				}
 				continue
 			}
-			if !strings.Contains(string(payload), `"CloseStream"`) || len(pcm) != 4800 {
-				t.Errorf("wrong control or audio size: %q, %d bytes", payload, len(pcm))
+			if !strings.Contains(string(payload), `"CloseStream"`) || received == 0 {
+				t.Errorf("wrong control or audio size: %q, %d bytes", payload, received)
 				return
 			}
-			duration, transcript := .06, "synthetic final"
-			if binary.LittleEndian.Uint16(pcm) == 0 {
-				duration, transcript = .1, ""
-			}
-			result := fmt.Sprintf(`{"type":"Results","channel_index":[0,1],"start":0,"duration":%g,"is_final":true,"channel":{"alternatives":[{"transcript":%q}]}}`, duration, transcript)
-			if err := conn.WriteMessage(websocket.TextMessage, []byte(result)); err != nil {
-				t.Error(err)
-				return
-			}
-			if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"Metadata","duration":0.1}`)); err != nil {
+			metadata := fmt.Sprintf(`{"type":"Metadata","duration":%g}`, float64(received)/pcmBytesPerSecond)
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(metadata)); err != nil {
 				t.Error(err)
 				return
 			}
@@ -119,6 +136,23 @@ func TestDeepgramLiveRunnerKeepsUnmentionedAudioPending(t *testing.T) {
 		_ = next.Finish()
 		t.Fatal("a concurrent Deepgram writer was admitted")
 	}
+	// Publish more audio only after the live track has handled the conflict.
+	await(t, func() bool {
+		m := runner.Snapshot().Tracks["microphone"]
+		return m.OverlappingFinals > 0 || m.Error != ""
+	})
+	if m := runner.Snapshot().Tracks["microphone"]; m.State != "streaming" || m.Error != "" || m.OverlappingFinals != 1 || m.Finals != 1 {
+		t.Fatalf("conflict changed live track: %+v", m)
+	}
+	mic.chunk(t, 1.1, .1, true, false)
+	await(t, func() bool {
+		m := runner.Snapshot().Tracks["microphone"]
+		return m.Finals > 1 || m.Error != ""
+	})
+	if m := runner.Snapshot().Tracks["microphone"]; m.Finals != 2 || m.Error != "" {
+		t.Fatalf("same stream did not finalize later audio: %+v", m)
+	}
+	mic.chunk(t, 3, .1, true, true)
 	if err := runner.Finish(); err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +161,7 @@ func TestDeepgramLiveRunnerKeepsUnmentionedAudioPending(t *testing.T) {
 		t.Fatal("an existing Deepgram recording was admitted for new submission")
 	}
 	passages, state, err := Read(dir)
-	if err != nil || len(passages) != 3 || state.Model != DeepgramModel || state.State != "degraded" || state.UsageUnavailable || !state.CostEstimateUnavailable {
+	if err != nil || len(passages) != 4 || state.Model != DeepgramModel || state.State != "degraded" || state.UsageUnavailable || !state.CostEstimateUnavailable {
 		t.Fatalf("Deepgram output: %v, %+v, %v", passages, state, err)
 	}
 	for i, want := range []struct {
@@ -137,18 +171,19 @@ func TestDeepgramLiveRunnerKeepsUnmentionedAudioPending(t *testing.T) {
 		text          string
 	}{
 		{"microphone", 0, 2880, 1, 1.06, "synthetic final"},
+		{"microphone", 3840, 5760, 1.08, 1.2, "later final"},
 		{"system", 0, 4800, 2, 2.1, ""},
-		{"microphone", 4800, 2880, 3, 3.06, "synthetic final"},
+		{"microphone", 9600, 2880, 3, 3.06, "synthetic final"},
 	} {
 		p := passages[i]
-		if p.Track != want.track || p.Offset != want.offset || p.Bytes != want.bytes || p.Start != want.start || p.End != want.end || p.Text != want.text || p.Model != DeepgramModel {
+		if p.Track != want.track || p.Offset != want.offset || p.Bytes != want.bytes || math.Abs(p.Start-want.start) > 1e-10 || math.Abs(p.End-want.end) > 1e-10 || p.Text != want.text || p.Model != DeepgramModel {
 			t.Fatalf("passage %d has wrong ownership: %+v", i, p)
 		}
 	}
 	m, s := state.Tracks["microphone"], state.Tracks["system"]
-	if len(m.Pending) != 2 || m.Pending[0].Offset != 2880 || m.Pending[0].Bytes != 1920 || m.Pending[1].Offset != 7680 || m.Pending[1].Bytes != 1920 ||
-		m.SubmittedSeconds != .2 || m.UncertainSubmissionSeconds != 0 || m.Finals != 2 ||
-		len(s.Pending) != 0 || s.SubmittedSeconds != .1 || s.UncertainSubmissionSeconds != 0 || s.EmptyFinals != 1 {
+	if len(m.Pending) != 2 || m.Pending[0].Offset != 2880 || m.Pending[0].Bytes != 960 || m.Pending[1].Offset != 12480 || m.Pending[1].Bytes != 1920 ||
+		m.SubmittedSeconds != .3 || m.UncertainSubmissionSeconds != 0 || m.Finals != 3 || m.OverlappingFinals != 2 ||
+		len(s.Pending) != 0 || s.SubmittedSeconds != .1 || s.UncertainSubmissionSeconds != 0 || s.EmptyFinals != 1 || s.OverlappingFinals != 0 {
 		t.Fatalf("bad Deepgram coverage or ledger: %+v", state.Tracks)
 	}
 }
