@@ -207,6 +207,9 @@ func workspace(p paths, command string) error {
 		return printStatus(stopped)
 	}
 	if active {
+		if p.backendExplicit {
+			return errors.New("cannot select --backend while a recording is active; stop it first")
+		}
 		if s.Note == nil {
 			return errors.New("active low-level recording has no meeting note; use trailmix stop first")
 		}
@@ -245,6 +248,9 @@ func workspace(p paths, command string) error {
 		return err
 	}
 	p.transcribe, p.meetingID = true, note.ID
+	if !p.backendExplicit {
+		p.backend = cfg.Transcription.Backend
+	}
 	s, err = launch(p, "", cfg.Microphone)
 	if err != nil {
 		return fmt.Errorf("%w; note retained at %s; check trailmix status before retrying", err, note.Path)

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/cwebley/trailmix/internal/assistant"
-	"github.com/cwebley/trailmix/internal/auth"
 	"github.com/cwebley/trailmix/internal/cliout"
 	"github.com/cwebley/trailmix/internal/navigation"
 	"github.com/cwebley/trailmix/internal/settings"
@@ -150,12 +149,15 @@ func diagnose(p paths) []check {
 		add(ok("Microphone", "pinned to "+cfg.Microphone))
 	}
 
-	if key, err := auth.APIKey(); err != nil {
-		add(fail("OpenAI key", err.Error(), "run trailmix auth"))
-	} else if key == "" {
-		add(fail("OpenAI key", "not saved; transcription would be unavailable", "run trailmix auth"))
+	backend, backendErr := transcriptionBackend(cfg.Transcription.Backend)
+	if backendErr != nil {
+		add(fail("Transcription backend", backendErr.Error(), "run trailmix config show"))
+	} else if ready, err := backend.check(); err != nil {
+		add(fail(backend.label, err.Error(), "run "+backend.fix))
+	} else if !ready {
+		add(fail(backend.label, "not saved; transcription would be unavailable", "run "+backend.fix))
 	} else {
-		add(ok("OpenAI key", "saved (not verified with OpenAI)"))
+		add(ok(backend.label, "saved (not verified with provider)"))
 	}
 
 	tmux, err := navigation.Find("tmux")

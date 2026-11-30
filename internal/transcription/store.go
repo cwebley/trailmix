@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"syscall"
@@ -15,8 +16,6 @@ import (
 
 	"github.com/cwebley/trailmix/internal/meeting"
 )
-
-const Model = "gpt-live-transcribe"
 
 type Range struct {
 	ID     string  `json:"id"`
@@ -42,23 +41,29 @@ type Passage struct {
 }
 
 type TrackStatus struct {
-	State            string            `json:"state"`
-	Error            string            `json:"error,omitempty"`
-	Finals           int               `json:"finals"`
-	EmptyFinals      int               `json:"empty_finals"`
-	Pending          []Range           `json:"incomplete_ranges,omitempty"`
-	Provisional      map[string]string `json:"provisional,omitempty"`
-	SubmittedSeconds float64           `json:"submitted_seconds"`
-	EstimatedUSD     float64           `json:"estimated_usd"`
+	State                      string            `json:"state"`
+	Error                      string            `json:"error,omitempty"`
+	Finals                     int               `json:"finals"`
+	EmptyFinals                int               `json:"empty_finals"`
+	Pending                    []Range           `json:"incomplete_ranges,omitempty"`
+	Provisional                map[string]string `json:"provisional,omitempty"`
+	SubmittedSeconds           float64           `json:"submitted_seconds"`
+	UncertainSubmissionSeconds float64           `json:"uncertain_submission_seconds,omitempty"`
+	EstimatedUSD               float64           `json:"estimated_usd"`
 }
 
 type Status struct {
-	MeetingID           string                 `json:"meeting_id"`
-	UpdatedAt           time.Time              `json:"updated_at"`
-	FinalizationSeconds float64                `json:"finalization_seconds,omitempty"`
-	Model               string                 `json:"model"`
-	State               string                 `json:"state"`
-	Tracks              map[string]TrackStatus `json:"tracks"`
+	MeetingID               string                 `json:"meeting_id"`
+	UpdatedAt               time.Time              `json:"updated_at"`
+	FinalizationSeconds     float64                `json:"finalization_seconds,omitempty"`
+	Backend                 string                 `json:"backend,omitempty"`
+	Model                   string                 `json:"model"`
+	State                   string                 `json:"state"`
+	Tracks                  map[string]TrackStatus `json:"tracks"`
+	AttemptID               string                 `json:"attempt_id,omitempty"`
+	LegacyUsageIncomplete   bool                   `json:"legacy_usage_incomplete,omitempty"`
+	UsageUnavailable        bool                   `json:"usage_unavailable,omitempty"`
+	CostEstimateUnavailable bool                   `json:"cost_estimate_unavailable,omitempty"`
 }
 
 type turn struct {
@@ -70,16 +75,20 @@ type store struct {
 	mu                  sync.Mutex
 	dir                 string
 	meeting             string
+	model               string
+	backend             string
 	turns               map[string]turn
 	finals              map[string]Passage
 	tracks              map[string]TrackStatus
 	active              map[string]Range
 	guard               *os.File
+	usage               *usageLedger
+	observePreview      func(track, text string, at time.Time) // optional replay observer; called under mu
 	origin              time.Time
 	finalizationSeconds float64
 }
 
-func openStore(dir string) (*store, error) {
+func lockWriter(dir string) (*os.File, error) {
 	root := filepath.Join(dir, "transcription")
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
@@ -92,40 +101,42 @@ func openStore(dir string) (*store, error) {
 		guard.Close()
 		return nil, errors.New("transcription is already running for this recording")
 	}
-	s := &store{dir: root, meeting: filepath.Base(dir), turns: map[string]turn{}, finals: map[string]Passage{}, tracks: map[string]TrackStatus{}, active: map[string]Range{}, guard: guard}
-	id, err := meeting.Ensure(dir, "")
-	if err != nil {
-		guard.Close()
-		return nil, err
-	}
+	return guard, nil
+}
+
+// openStore uses the admitted identity and policy. The caller owns guard until
+// the runner starts successfully.
+func openStore(dir string, pin Intent, guard *os.File) (*store, error) {
+	root := filepath.Join(dir, "transcription")
+	s := &store{dir: root, meeting: pin.MeetingID, model: pin.Model, backend: pin.Backend, turns: map[string]turn{}, finals: map[string]Passage{}, tracks: map[string]TrackStatus{}, active: map[string]Range{}, guard: guard}
 	metadataPath := filepath.Join(root, "meeting.json")
-	var metadata struct {
-		ID                  string `json:"id"`
-		SegmentationVersion int    `json:"segmentation_version"`
-	}
+	want := transcriptionMetadata{ID: pin.MeetingID, SegmentationVersion: pin.SegmentationVersion}
+	existingMetadata := false
 	if data, err := os.ReadFile(metadataPath); err == nil {
-		if err := json.Unmarshal(data, &metadata); err != nil || metadata.ID == "" || metadata.SegmentationVersion != 1 {
-			guard.Close()
-			return nil, errors.New("invalid or unsupported transcription metadata")
+		existingMetadata = true
+		var metadata transcriptionMetadata
+		if err := json.Unmarshal(data, &metadata); err != nil || metadata != want {
+			return nil, errors.New("invalid or conflicting transcription metadata")
 		}
 	} else if errors.Is(err, os.ErrNotExist) {
-		metadata.ID, metadata.SegmentationVersion = id, 1
-		if err := atomicJSON(metadataPath, metadata); err != nil {
-			guard.Close()
+		if err := atomicJSON(metadataPath, want); err != nil {
 			return nil, err
 		}
 	} else {
-		guard.Close()
 		return nil, err
 	}
-	s.meeting = metadata.ID
 	for _, track := range []string{"microphone", "system"} {
 		s.tracks[track] = TrackStatus{State: "starting", Provisional: map[string]string{}}
 	}
 	entries, err := os.ReadDir(root)
 	if err == nil {
 		for _, e := range entries {
-			if filepath.Ext(e.Name()) != ".json" {
+			kind := filepath.Ext(e.Name())
+			if kind != ".json" {
+				continue
+			}
+			kind = filepath.Ext(e.Name()[:len(e.Name())-5])
+			if kind != ".turn" && kind != ".passage" {
 				continue
 			}
 			data, readErr := os.ReadFile(filepath.Join(root, e.Name()))
@@ -133,7 +144,7 @@ func openStore(dir string) (*store, error) {
 				err = readErr
 				break
 			}
-			switch filepath.Ext(e.Name()[:len(e.Name())-5]) {
+			switch kind {
 			case ".turn":
 				var t turn
 				if err = json.Unmarshal(data, &t); err == nil {
@@ -151,20 +162,12 @@ func openStore(dir string) (*store, error) {
 		}
 	}
 	if err != nil {
-		guard.Close()
 		return nil, err
 	}
-	// Preserve submitted-duration estimates across explicit retries.
-	if data, err := os.ReadFile(filepath.Join(root, "status.json")); err == nil {
-		var prior Status
-		if json.Unmarshal(data, &prior) == nil {
-			for name, old := range prior.Tracks {
-				if t, ok := s.tracks[name]; ok {
-					t.SubmittedSeconds = old.SubmittedSeconds
-					s.tracks[name] = t
-				}
-			}
-		}
+	_, statusErr := os.Lstat(filepath.Join(root, "status.json"))
+	s.usage, err = beginUsage(root, pin, existingMetadata || len(s.turns) > 0 || len(s.finals) > 0 || !errors.Is(statusErr, os.ErrNotExist))
+	if err != nil {
+		return nil, err
 	}
 	return s, nil
 }
@@ -187,13 +190,16 @@ func (s *store) saveTurn(t turn) error {
 	return nil
 }
 
-func (s *store) finalize(t turn, e serverEvent, session string, committed time.Time) error {
+func (s *store) finalize(t turn, result finalResult) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.finals[t.ID]; ok {
 		return nil
 	}
-	p := Passage{Range: t.Range, MeetingID: s.meeting, Version: 1, Model: Model, ItemID: e.ItemID, SessionID: session, Text: e.Transcript, FinalizedAt: time.Now().UTC(), CommitToFinalSeconds: time.Since(committed).Seconds(), Usage: e.Usage}
+	p := Passage{Range: t.Range, MeetingID: s.meeting, Version: 1, Model: s.model, ItemID: result.itemID, SessionID: result.sessionID, Text: result.text, FinalizedAt: time.Now().UTC(), Usage: result.usage}
+	if !result.committed.IsZero() { // Deepgram does not have client commits.
+		p.CommitToFinalSeconds = time.Since(result.committed).Seconds()
+	}
 	if !s.origin.IsZero() {
 		latency := time.Since(s.origin).Seconds() - t.End
 		p.CaptureToFinalSeconds = &latency
@@ -202,17 +208,12 @@ func (s *store) finalize(t turn, e serverEvent, session string, committed time.T
 		return err
 	}
 	s.finals[t.ID] = p
-	delete(s.tracks[t.Track].Provisional, e.ItemID)
+	delete(s.tracks[t.Track].Provisional, result.itemID)
 	return nil
 }
 
-// addSubmitted counts audio sent to the provider, for the cost estimate.
-func (s *store) addSubmitted(track string, seconds float64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	t := s.tracks[track]
-	t.SubmittedSeconds += seconds
-	s.tracks[track] = t
+func (s *store) submitAudio(track string, size int, send func() error) error {
+	return s.usage.submit(track, size, send)
 }
 
 // addProvisional appends live text for a provider item. It is bounded because
@@ -225,6 +226,9 @@ func (s *store) addProvisional(track, item, delta string) error {
 		return errors.New("provisional transcript exceeded limit")
 	}
 	texts[item] += delta
+	if s.observePreview != nil {
+		s.observePreview(track, texts[item], time.Now())
+	}
 	return nil
 }
 
@@ -237,6 +241,14 @@ func (s *store) retireProvisional(track string, keep func(item string) bool) {
 			delete(s.tracks[track].Provisional, item)
 		}
 	}
+}
+
+func (s *store) setDeepgramPending(track string, ranges []Range) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.tracks[track]
+	t.Pending = slices.Clone(ranges)
+	s.tracks[track] = t
 }
 
 // setActive reports the turn still being segmented as pending evidence.
@@ -295,8 +307,20 @@ func (s *store) state(track, state string, err error) {
 func (s *store) snapshot() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	result := Status{MeetingID: s.meeting, UpdatedAt: time.Now().UTC(), FinalizationSeconds: s.finalizationSeconds, Model: Model, State: "complete", Tracks: map[string]TrackStatus{}}
+	result := Status{MeetingID: s.meeting, UpdatedAt: time.Now().UTC(), FinalizationSeconds: s.finalizationSeconds, Backend: s.backend, Model: s.model, State: "complete", Tracks: map[string]TrackStatus{}}
 	for name, t := range s.tracks {
+		t.Pending = slices.Clone(t.Pending)
+		if s.backend == "deepgram" {
+			// Provider finals have their own sample ranges, not OpenAI turns.
+			for _, passage := range s.finals {
+				if passage.Track == name {
+					t.Finals++
+					if passage.Text == "" {
+						t.EmptyFinals++
+					}
+				}
+			}
+		}
 		t.Provisional = make(map[string]string, len(s.tracks[name].Provisional))
 		for id, text := range s.tracks[name].Provisional {
 			t.Provisional[id] = text
@@ -318,7 +342,6 @@ func (s *store) snapshot() Status {
 			t.Pending = append(t.Pending, active)
 		}
 		sort.Slice(t.Pending, func(i, j int) bool { return t.Pending[i].Offset < t.Pending[j].Offset })
-		t.EstimatedUSD = t.SubmittedSeconds / 60 * 0.017
 		result.Tracks[name] = t
 		if t.Error != "" || t.State == "degraded" || (t.State == "complete" && len(t.Pending) > 0) {
 			result.State = "degraded"
@@ -326,30 +349,74 @@ func (s *store) snapshot() Status {
 			result.State = "streaming"
 		}
 	}
+	s.usage.apply(&result)
 	return result
 }
 
-// Read returns finalized evidence in capture order, never provider arrival order.
-func Read(dir string) ([]Passage, Status, error) {
+func readStatus(root string) (Status, error) {
 	var state Status
-	data, err := os.ReadFile(filepath.Join(dir, "transcription", "status.json"))
-	if err != nil {
-		return nil, state, err
+	data, statusErr := os.ReadFile(filepath.Join(root, "status.json"))
+	if statusErr == nil {
+		if err := json.Unmarshal(data, &state); err != nil {
+			return state, err
+		}
+	} else if !errors.Is(statusErr, os.ErrNotExist) {
+		return state, statusErr
 	}
-	if err = json.Unmarshal(data, &state); err != nil {
-		return nil, state, err
+
+	usage, usageErr := readUsage(root)
+	attemptActive := false
+	if usageErr == nil && (statusErr != nil || state.MeetingID == usage.MeetingID) {
+		if statusErr != nil {
+			state.MeetingID, state.Model = usage.MeetingID, usage.Model
+		}
+		// The last status may predate this attempt, or may never have been
+		// published at all. The writer lock distinguishes live from interrupted.
+		attempt := usage.Attempts[len(usage.Attempts)-1]
+		attemptActive = attempt.State == "active"
+		if state.AttemptID != attempt.ID {
+			state.State = "streaming"
+		}
+		usage.apply(&state)
+	} else if statusErr != nil {
+		if errors.Is(usageErr, os.ErrNotExist) {
+			return state, statusErr
+		}
+		// A damaged ledger must not hide finalized evidence, even if the
+		// first status snapshot never made it to disk.
+		id, err := meeting.Read(filepath.Dir(root))
+		if err != nil || id == "" {
+			return state, errors.Join(statusErr, usageErr, err)
+		}
+		state = Status{MeetingID: id, State: "interrupted", UsageUnavailable: true}
+	} else if !errors.Is(usageErr, os.ErrNotExist) || state.AttemptID != "" {
+		// Still allow access to evidence. Counters in this status are stale.
+		state.UsageUnavailable = true
+	} else {
+		state.LegacyUsageIncomplete = true
 	}
-	if state.State == "streaming" {
-		guard, err := os.OpenFile(filepath.Join(dir, "transcription", "writer.lock"), os.O_RDWR, 0600)
+
+	if state.State == "streaming" || attemptActive {
+		guard, err := os.OpenFile(filepath.Join(root, "writer.lock"), os.O_RDWR, 0600)
 		if err != nil {
-			return nil, state, err
+			return state, err
 		}
 		if syscall.Flock(int(guard.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
 			state.State = "interrupted"
 		}
 		guard.Close()
 	}
-	files, err := filepath.Glob(filepath.Join(dir, "transcription", "*.passage.json"))
+	return state, nil
+}
+
+// Read returns finalized evidence in capture order, never provider arrival order.
+func Read(dir string) ([]Passage, Status, error) {
+	root := filepath.Join(dir, "transcription")
+	state, err := readStatus(root)
+	if err != nil {
+		return nil, state, err
+	}
+	files, err := filepath.Glob(filepath.Join(root, "*.passage.json"))
 	if err != nil {
 		return nil, state, err
 	}

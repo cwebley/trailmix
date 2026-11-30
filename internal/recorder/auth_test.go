@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cwebley/trailmix/internal/transcription"
 )
 
 func TestDetachedRecordingAndRetryUseXDGCredentials(t *testing.T) {
@@ -105,6 +107,27 @@ func TestDetachedRecordingAndRetryUseXDGCredentials(t *testing.T) {
 	if err := os.WriteFile(credentials, []byte(`{"openai_api_key":"secret-value`), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Native finalization still wins over intent admission and credentials.
+	nativeGuard, err := recapExclusive(filepath.Join(state.Directory, "capture.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := run("retry")
+	nativeGuard.Close()
+	if err == nil || !strings.Contains(string(output), "native capture is still finalizing") {
+		t.Fatalf("retry ignored the native guard: %v %s", err, output)
+	}
+	pinPath := filepath.Join(state.Directory, transcription.IntentFile)
+	pin := readTitleTest(t, pinPath)
+	if err := os.WriteFile(pinPath, []byte("null"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := run("retry"); err == nil || !strings.Contains(string(output), "cannot resolve recording transcription intent") || strings.Contains(string(output), "invalid credentials") || strings.Contains(string(output), "prepared_stream") {
+		t.Fatalf("retry did not reject the pin before auth or preparation: %v %s", err, output)
+	}
+	if err := os.WriteFile(pinPath, pin, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if output, err := run("retry"); err == nil || !strings.Contains(string(output), "invalid credentials") || strings.Contains(string(output), "secret-value") {
 		t.Fatalf("retry ignored or exposed saved credentials: %v %s", err, output)
 	}
@@ -116,6 +139,9 @@ func TestDetachedRecordingAndRetryUseXDGCredentials(t *testing.T) {
 		t.Fatalf("detached recorder did not use saved credentials safely: %+v", state)
 	}
 	stopRecorder()
+	if err := os.WriteFile(filepath.Join(state.Directory, "capture.lock"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if output, err := run("auth", "logout"); err != nil {
 		t.Fatalf("logout: %v %s", err, output)
 	}

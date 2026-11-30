@@ -116,6 +116,8 @@ func TestMeetingWorkspaceIntegration(t *testing.T) {
 		t.Fatal("missing microphone created a note")
 	}
 	require("config", "set", "microphone", "")
+	write(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "trailmix", "deepgram-credentials.json"), `{"deepgram_api_key":"fake-workspace-key"}`, 0600)
+	require("config", "set", "transcription.backend", "deepgram")
 	// Concurrent starts must converge on the same note, recorder and editor.
 	var wg sync.WaitGroup
 	for i := 0; i < 3; i++ {
@@ -129,8 +131,11 @@ func TestMeetingWorkspaceIntegration(t *testing.T) {
 	}
 	wg.Wait()
 	first := awaitStatus(t, p, func(s status) bool { return s.State == "recording" })
-	if first.Note == nil || first.Note.ID != first.MeetingID || first.Transcription == nil {
+	if first.Note == nil || first.Note.ID != first.MeetingID || first.Transcription == nil || first.Transcription.Backend != "deepgram" {
 		t.Fatalf("missing meeting association/transcription: %+v", first)
+	}
+	if out, err := run("start", "--backend", "openai"); err == nil || !strings.Contains(string(out), "recording is active") {
+		t.Fatalf("switched an active recording: %v %s", err, out)
 	}
 	// The recorder pushes its state to the invoking tmux server's status line.
 	recFlag := func(want string) {
@@ -226,10 +231,16 @@ func TestMeetingWorkspaceIntegration(t *testing.T) {
 		t.Fatal("stop closed the editor")
 	}
 	require("open")
-	require("start")
+	require("start", "--backend", "openai")
 	second := awaitStatus(t, p, func(s status) bool { return s.State == "recording" && s.MeetingID != first.MeetingID })
 	if second.Note.Path == first.Note.Path {
 		t.Fatal("new meeting reused original note")
+	}
+	if second.Transcription == nil || second.Transcription.Backend != "openai" {
+		t.Fatalf("override did not reach the recorder: %+v", second.Transcription)
+	}
+	if cfg, err := settings.Read(); err != nil || cfg.Transcription.Backend != "deepgram" {
+		t.Fatalf("override changed the default: %+v, %v", cfg.Transcription, err)
 	}
 	require("stop")
 	recFlag("")
@@ -243,6 +254,9 @@ func TestMeetingWorkspaceIntegration(t *testing.T) {
 	require("status", "--tmux")
 	recFlag("")
 	require("record")
+	if captured := awaitStatus(t, p, func(s status) bool { return s.State == "recording" }); captured.Transcription != nil {
+		t.Fatalf("default enabled transcription for capture-only: %+v", captured.Transcription)
+	}
 	if out, err := run("start"); err == nil || !strings.Contains(string(out), "no meeting note") {
 		t.Fatalf("low-level capture acquired note: %v %s", err, out)
 	}

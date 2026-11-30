@@ -6,48 +6,75 @@ TrailMix is a CLI-driven meeting-notes tool for Neovim on macOS 15+. It creates 
 
 TrailMix is early software. Short controlled trials work end to end; long real calls have seen little use. Expect rough edges and file issues.
 
-## Install
+## Set up a new Mac
 
-Requires macOS 15 or newer on Apple silicon or Intel.
+TrailMix requires macOS 15 or newer on Apple silicon or Intel. Capture-only use needs no provider account, tmux, or Neovim. For the meeting workspace, install tmux and Neovim 0.11 or newer through your approved package manager. No FFmpeg or virtual audio driver is needed.
 
-### From source
+### Install the CLI and capture helper
 
-Requires Go 1.25+ and Apple's Command Line Tools with the macOS 15 SDK. No FFmpeg or virtual audio driver is needed.
+**From a release.** Download the universal tarball and its `.sha256` file from the same GitHub release. In the download directory, replace `VERSION` with the version in the filename and run:
+
+```sh
+archive=trailmix-VERSION-darwin-universal
+shasum -a 256 -c "$archive.tar.gz.sha256" &&
+  mkdir -p "$HOME/.local/lib" "$HOME/.local/bin" &&
+  tar -xzf "$archive.tar.gz" -C "$HOME/.local/lib" &&
+  ln -sf "$HOME/.local/lib/$archive/trailmix" "$HOME/.local/bin/trailmix"
+```
+
+The archive requires no Go or Apple build tools. It contains the CLI and `TrailMixCapture.app`; keep them together. The Neovim companion is installed separately from the matching repository version.
+
+**From source.** Install Go 1.25 or newer and Apple's Command Line Tools with the macOS 15 SDK. Then clone the repo, check out the version you intend to use, and install:
 
 ```sh
 git clone https://github.com/cwebley/trailmix
 cd trailmix
-make install            # PREFIX defaults to ~/.local
+make install
+```
+
+`make install` replaces `$PREFIX/lib/trailmix/` and links `$PREFIX/bin/trailmix` to the CLI there. `PREFIX` defaults to `~/.local`. Stop any active recording before updating. `make uninstall` removes the installed CLI and helper. For development, `make build` writes to `bin/`.
+
+For either install, add `~/.local/bin` to your shell's PATH. To try it in this terminal, run:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+command -v trailmix
 trailmix version
-trailmix devices
-```
-
-`make install` copies `trailmix` and its `TrailMixCapture.app` helper into `$PREFIX/lib/trailmix/` and links `$PREFIX/bin/trailmix` to it. The CLI finds the helper beside its resolved path, so keep the two together. `make uninstall` removes both. For development, `make build` writes `bin/trailmix` and `bin/TrailMixCapture.app`.
-
-### From a release
-
-Download `trailmix-VERSION-darwin-universal.tar.gz` from GitHub Releases, check it against its `.sha256`, and extract it somewhere permanent:
-
-```sh
-shasum -a 256 -c trailmix-VERSION-darwin-universal.tar.gz.sha256
-tar -xzf trailmix-VERSION-darwin-universal.tar.gz -C ~/.local/lib
-xattr -dr com.apple.quarantine ~/.local/lib/trailmix-VERSION-darwin-universal
-ln -sf ~/.local/lib/trailmix-VERSION-darwin-universal/trailmix ~/.local/bin/trailmix
-```
-
-Release builds are ad-hoc signed, not notarized, so Gatekeeper blocks the downloaded helper until the quarantine attribute is removed. macOS asks for Microphone and Screen & System Audio Recording access on first capture, and may ask again after an upgrade replaces the helper.
-
-### Check your setup
-
-```sh
 trailmix doctor
 ```
 
-`doctor` checks macOS, the capture helper and its signature, Microphone and Screen & System Audio Recording access, settings, the notes folder and template, a pinned microphone, the saved OpenAI key, tmux, Neovim, the terminal command, focus, the assistant command, and the tmux recording indicator. Each line is ✓, `!` (works, but worth knowing), or ✗, with a fix where one applies. It exits nonzero if any check fails; `--json` returns the same results for scripts.
+Release helpers are ad-hoc signed, not notarized. If Gatekeeper or your organization's policy blocks the helper, ask IT for an approved install path. A valid local signature or archive checksum does not establish approval on a managed Mac. macOS may prompt for Microphone and Screen & System Audio Recording on first capture, or again after replacing the helper. It may attribute permissions to the terminal or hotkey launcher, so check from the launcher you plan to use.
 
-It never records, contacts OpenAI, or triggers a permission prompt. macOS attributes permissions to the app that launched TrailMix, so a hotkey launch can be treated differently from the terminal where you ran `doctor`. A saved key is not verified with OpenAI.
+`doctor` checks the helper and signature, capture permissions, workspace settings and tools, and whether the selected transcription backend has a saved key. It never starts capture, prompts for permission, or contacts a provider. Missing workspace tools or a key can show up before you've configured them. Use `doctor --json` for scripts.
 
-Examples below use `trailmix` on your PATH.
+### Test capture before adding a provider
+
+In an approved test environment, speak a few words and play a short piece of non-sensitive audio:
+
+```sh
+trailmix devices
+trailmix record
+trailmix status   # Wait for recording; check both track frame counts
+trailmix stop
+```
+
+Listen to both CAF files in the directory printed by `stop`. This records locally without sending audio anywhere. If macOS asks for access, grant it only if allowed and follow any quit/reopen instructions before trying again.
+
+### Set up the meeting workspace
+
+Notes default to `~/Documents/TrailMix`. Choose a work-approved local notes directory if needed, and install the matching [Neovim companion](#neovim-companion). Don’t copy credentials, settings, or old recordings to the new Mac.
+
+```sh
+trailmix config set notes_root "$HOME/Documents/TrailMix"
+trailmix auth deepgram
+trailmix config set transcription.backend deepgram
+trailmix auth deepgram status
+trailmix doctor
+```
+
+`auth deepgram` prompts for a direct Deepgram project key. For an optional OpenAI override, save a direct OpenAI API key with `trailmix auth`, then use `trailmix start --backend openai`. The assistant for recaps and questions has [separate setup and auth](#configure-the-assistant-command).
+
+Once a hosted test is separately approved, use a short, non-sensitive clip: `trailmix start`, then `trailmix status`, `trailmix stop`, and `trailmix transcript`. `start` opens the workspace and sends both audio tracks to the selected provider. See [Streaming transcription](#streaming-transcription) before using it for a call.
 
 ## Meeting workspace
 
@@ -407,7 +434,19 @@ The directory must not exist, and its parent must exist. TrailMix refuses to reu
 
 ## Streaming transcription
 
-Save your OpenAI API key once:
+OpenAI GPT Live and Deepgram Nova-3 both stream live into the same transcript panel. Save a direct API key for the backend you want:
+
+```sh
+trailmix auth deepgram status   # Check for a locally saved key
+trailmix auth deepgram          # Only needed if the key is not saved
+trailmix config set transcription.backend deepgram
+trailmix start                  # Uses the saved default
+trailmix start --backend openai # Override for one new meeting
+```
+
+`trailmix config show` shows the default. Setting it checks for a saved key without calling the provider. `start`, `toggle` when starting a meeting, and `record --transcribe` use the default. `start --backend` and `record --transcribe --backend` override it for a new recording only. Existing settings keep OpenAI unless you change them. Logout leaves the selection intact; missing credentials degrade transcription while audio capture continues. There is no automatic fallback and the default does not change older recordings.
+
+For OpenAI, save or check the key with:
 
 ```sh
 trailmix auth
@@ -416,22 +455,11 @@ trailmix auth status
 
 `auth` prompts for the key without displaying it. Run it again to replace the saved key. Empty input, Ctrl-C, or an interrupted prompt leaves existing credentials intact. The command requires an interactive terminal and accepts no key argument. `auth status` reports whether a key is saved and its file path, without showing the key. Saving a key does not verify provider access.
 
-Credentials use the same XDG path rules on macOS and Linux:
+Use a direct project key from the [Deepgram Console](https://developers.deepgram.com/docs/create-additional-api-keys) for Nova-3. An OpenRouter key will not work for live transcription. The credentials live in separate files, `credentials.json` for OpenAI and `deepgram-credentials.json` for Deepgram, under `$XDG_CONFIG_HOME/trailmix/` if XDG is absolute or `~/.config/trailmix/` otherwise. The backend preference lives in `settings.json`, not in either credential file.
 
-- `$XDG_CONFIG_HOME/trailmix/credentials.json` when `XDG_CONFIG_HOME` is an absolute path.
-- `~/.config/trailmix/credentials.json` otherwise, including when `XDG_CONFIG_HOME` is unset or relative.
+TrailMix creates the credential directory with `0700` permissions and the plaintext files with `0600` permissions. Replacing one key leaves the other alone. The recorder reads the saved key directly. It does not import `.env`, fall back to an environment key, or pass the key to the capture helper.
 
-TrailMix creates its credentials directory with `0700` permissions and the plaintext JSON file with `0600` permissions. Replacing the key writes a private temporary file and atomically replaces the old file. The path is independent of your checkout, executable location, working directory, and `TRAILMIX_HOME`.
-
-Recording and retry read that saved credential directly, without loading `.env` or falling back to an exported `OPENAI_API_KEY`. If you used the earlier `.env` setup, run `trailmix auth` and paste the same key at the prompt. Existing `.env` files are neither imported nor deleted. The Go recorder keeps the key in memory and does not pass it to the native capture helper or write it into logs, metadata, or command arguments.
-
-To remove the saved key:
-
-```sh
-trailmix auth logout
-```
-
-Logout removes the local credential, not the key in your OpenAI account. A recording already in progress retains its loaded key until it stops. Future recordings and retries need authentication again.
+Use `trailmix auth logout` for OpenAI and `trailmix auth deepgram logout` for Deepgram. Logout removes only the local key for that provider, leaving the other key and backend preference alone. It does not revoke the key with the provider. A recording already in progress keeps its loaded key until it stops.
 
 Then start a new recording:
 
@@ -443,17 +471,17 @@ trailmix stop
 trailmix transcript
 ```
 
-Substitute a current microphone ID from `devices`, or omit `--mic` to use the configured or system-default input. Check for `recording` before speaking. `record` without `--transcribe` keeps the capture-only workflow. High-level `start` always enables hosted transcription.
+Substitute a current microphone ID from `devices`, or omit `--mic` to use the configured or system-default input. Check for `recording` before speaking. `record` without `--transcribe` keeps the capture-only workflow. High-level `start` enables live transcription.
 
-`--transcribe` sends separate microphone and system streams to OpenAI's `gpt-live-transcribe`. The helper saves original CAF audio and a second, mono signed PCM16 queue at 24 kHz. Go reads that queue independently of capture. Network delays do not block the native audio callback. The queue uses about 346 MB per hour for two continuously delivered tracks, in addition to the original CAF files and timing journals. CAF keeps each device's delivered format: system audio arrives as 48 kHz stereo 32-bit float, about 1.4 GB per hour, and a 48 kHz mono float microphone adds about 0.7 GB per hour. A three-hour meeting can therefore use roughly 7 GB.
+Both backends send microphone and system audio over separate encrypted streams. Check workplace policy and get any required consent before sending either track. Nova-3 uses English streaming with `mip_opt_out=true`. That flag does not replace a review of your account terms. Nova-3 interim text can change; only reconciled final intervals become saved evidence. A clean close does not fill an unmentioned tail. Deepgram recordings do not support `retry`. `status` identifies the backend and model pinned to the recording. The helper saves original CAF audio and a second, mono signed PCM16 queue at 24 kHz. Go reads that queue independently of capture. Network delays do not block the native audio callback. The queue uses about 346 MB per hour for two continuously delivered tracks, in addition to the original CAF files and timing journals. CAF keeps each device's delivered format: system audio arrives as 48 kHz stereo 32-bit float, about 1.4 GB per hour, and a 48 kHz mono float microphone adds about 0.7 GB per hour. A three-hour meeting can therefore use roughly 7 GB.
 
-The local energy detector closes a turn after 600 ms below RMS 0.008, or after 15 seconds of uninterrupted audio. Capture gaps also close turns. Audio is sent while the turn is open. Entirely below-threshold turns are cleared rather than turned into evidence. This is a simple detector to evaluate on the real headset and call audio; quiet speech can be missed. A trailing speech turn shorter than 100 ms gets provider-only zero padding. Its evidence range excludes that padding.
+For GPT Live, the local energy detector closes a turn after 600 ms below RMS 0.008, or after 15 seconds of uninterrupted audio. Capture gaps also close turns. Audio is sent while the turn is open. Entirely below-threshold turns are cleared rather than turned into evidence. This is a simple detector to evaluate on the real headset and call audio; quiet speech can be missed. A trailing speech turn shorter than 100 ms gets provider-only zero padding. Its evidence range excludes that padding.
 
 `transcript` prints finalized passages in capture order, followed by incomplete ranges and provisional text. Run it again to refresh. `status` includes per-track transcription health, incomplete ranges, submitted duration, estimated cost, and final counts. Source labels are `microphone` and `system`, not speaker names. Passage ranges identify submitted audio, not individual word timestamps.
 
-On stop, the helper drains its resamplers and closes the local files. Go then allows up to 12 seconds for remaining network work. A stopped recording can have degraded transcription; check both states. Missing credentials, rejected sessions, disconnects, and finalization timeouts retain local audio. After an unexpected network failure, this slice requires an explicit retry rather than repeatedly reconnecting and resubmitting during the call. Planned session rollover uses the provider's expiry timestamp or a conservative 55-minute lifetime and preserves the meeting clock.
+On stop, the helper drains its resamplers and closes the local files. Go then allows up to 12 seconds for remaining network work. A stopped recording can have degraded transcription; check both states. Missing credentials, rejected sessions, disconnects, and finalization timeouts retain local audio. Neither backend automatically retries after an unexpected network failure. GPT Live can roll over a planned session at the provider's expiry timestamp or after a conservative 55-minute lifetime, preserving the meeting clock.
 
-After stopping, retry unfinished ranges using the same app-local credentials:
+After stopping an OpenAI recording, retry unfinished ranges with the saved OpenAI credential:
 
 ```sh
 trailmix retry
@@ -461,6 +489,8 @@ trailmix retry
 trailmix retry --output '/path/to/recording'
 trailmix transcript --output '/path/to/recording'
 ```
+
+Retry uses the recording's original pin, never today's default. It validates the persisted identity and intent before loading a credential or rebuilding audio. A verified historical recording without a pin receives a legacy OpenAI pin. Missing or contradictory version-2 metadata blocks retry; don't use an older CLI to bypass that check.
 
 Retry waits for exclusive access to the recording through locks, reporting an error if capture or another retry is active. It reconstructs the streaming queue from CAF and the original timing journals, checking that existing PCM bytes match before replacing it. Finalized passages are immutable and skipped on replay. Pending ranges can be recovered without changing existing evidence. Corrupted original audio or a truncated original capture journal needs investigation rather than a guessed reconstruction. Retry refuses a journal that does not cover every recorded frame, including one a crash left cut at a line boundary. Recordings made with the older capture-only binary lack the native lock file and are not supported by this retry command.
 
@@ -470,6 +500,8 @@ Retry waits for exclusive access to the recording through locks, reporting an er
 - The [server events reference](https://developers.openai.com/api/reference/resources/realtime/server-events) supplies committed item IDs and transcript events. Finals can arrive out of turn order. TrailMix binds commit acknowledgments to local turns, then reconciles finals by item ID within each connection.
 - The [model page](https://developers.openai.com/api/docs/models/gpt-live-transcribe) lists $0.017 per input audio minute and rate limits for paid tiers. Two continuously submitted tracks estimate to $2.04 per meeting hour, before retry overhead. Local duration-based estimates and provider usage are retained; neither is a verified invoice total.
 - The [Realtime lifecycle guide](https://developers.openai.com/api/docs/guides/realtime-conversations) gives a general 60-minute session limit. TrailMix also respects an earlier returned `expires_at`. Hosted session rollover remains untested.
+
+[Deepgram's listed Pay as You Go rate](https://deepgram.com/pricing) for Nova-3 English streaming is about $0.58 per meeting hour with two continuously submitted tracks, before credits or taxes. Deepgram says [opting out of model improvement does not change listed Pay as You Go or Growth rates](https://developers.deepgram.com/changelog/2026/3/5). TrailMix reports submitted and uncertain audio durations for Deepgram, not an estimated bill. Published rates can change, and recap and Q&A costs are separate.
 
 ## Scripting and output
 
@@ -507,7 +539,8 @@ By default, recordings live under `~/Library/Application Support/TrailMix/record
 | `system.timeline.jsonl` | Equivalent mapping for system audio. |
 | `capture.json` | Actual microphone identity and monotonic capture origin. |
 | `meeting.json` | Recorder-owned stable ID, also available for capture-only recordings. |
-| `session.json` | Meeting identity and optional note association, recording state, actual microphone, track statistics, elapsed time, and any error. |
+| `session.json` | Meeting identity and optional note association, recording format and state, actual microphone, track statistics, elapsed time, and any error. |
+| `recording-format.json`, `transcription-pin.json` | Version marker and nonsecret backend, model and segmentation policy. New recordings write intent before opening capture. |
 | `capture.log` | Native framework diagnostics. |
 | `capture.lock` | Native process lock, held until capture finalization finishes. |
 | `microphone.stream.pcm`, `system.stream.pcm` | Optional durable 24 kHz mono PCM16 provider input queues. |
@@ -517,6 +550,7 @@ By default, recordings live under `~/Library/Application Support/TrailMix/record
 | `transcription/*.turn.json` | Durable turn ranges and locally detected silence. |
 | `transcription/*.passage.json` | Immutable finalized evidence, source ranges, provider identities, usage, and latency measurements. |
 | `transcription/status.json` | Latest transcription state, provisional text, incomplete ranges, and duration/cost estimates. |
+| `transcription/usage.json` | OpenAI per-attempt accounting. Confirmed local writes include padding and replay. An append reserved before a crash may remain uncertain and is excluded from estimated cost. Neither number proves provider receipt, billing, or final coverage. |
 | `recaps/job.json` | Durable one-meeting recap job state, attempt counts and source notes snapshot. |
 | `recaps/worker.log` | Private detached-worker diagnostics. |
 | `recaps/REQUEST_ID/` | Retained recap inputs, finalized evidence snapshot, prompt, runner output and result. |
@@ -577,9 +611,11 @@ Ask checks cross the actual CLI and a fake headless assistant process. They cove
 
 Auth tests use real pseudo-terminals to check hidden input, terminal restoration after success and cancellation, credential replacement, owner-only permissions, redacted status/errors, logout, and XDG fallback paths. Subprocess tests check that detached recording and retry use the same saved credentials from a different working directory. Tests use isolated config directories and do not read your saved key.
 
-The Swift self-test writes and reads real synthetic PCM buffers, including 16-bit mono headset audio. It checks levels, capture gaps, refusal of existing files, 16/44.1/48 kHz resampling, final-sample filter flushing, and byte-identical queue reconstruction from CAF. Tests do not record the microphone, request capture permissions, or contact OpenAI.
+The Swift self-test writes and reads real synthetic PCM buffers, including 16-bit mono headset audio. It checks levels, capture gaps, refusal of existing files, 16/44.1/48 kHz resampling, final-sample filter flushing, and byte-identical queue reconstruction from CAF. The default test suite does not record the microphone, request capture permissions, or contact either provider.
 
 `TRAILMIX_HOME` overrides local state and recording storage. `TRAILMIX_CAPTURE_HELPER` overrides the helper executable for development. Use an absolute, reasonably short home path because macOS Unix socket paths must fit in 104 bytes.
+
+In a source checkout, see [developer fixture replay](docs/features/transcription-fixture-replay.md) to compare the current adapters with the same audio. Loopback is the default and does not contact a provider.
 
 ## Implementation
 
@@ -591,7 +627,7 @@ The Swift self-test writes and reads real synthetic PCM buffers, including 16-bi
 - `lua/trailmix/`: Neovim companion plugin.
 - `tests/nvim/`: isolated headless Neovim checks.
 - `native/Capture.swift`: ScreenCaptureKit microphone/system capture, PCM files, and timing journals.
-- `internal/transcription/`: queue reading, local turn segmentation, OpenAI WebSocket sessions, transcript persistence, and retry.
+- `internal/transcription/`: queue reading, OpenAI and Deepgram streaming, transcript persistence, and OpenAI retry.
 - `internal/auth/`: hidden CLI credential entry and XDG credential storage.
 - `internal/assistant/`: bounded headless command execution and OpenCode event decoding.
 

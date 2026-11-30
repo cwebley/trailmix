@@ -17,7 +17,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/cwebley/trailmix/internal/auth"
 	"github.com/cwebley/trailmix/internal/meeting"
 	"github.com/cwebley/trailmix/internal/settings"
 	"github.com/cwebley/trailmix/internal/transcription"
@@ -43,27 +42,31 @@ type event struct {
 }
 
 type status struct {
-	Note            *meetingNote          `json:"note,omitempty"`
-	MeetingID       string                `json:"meeting_id,omitempty"`
-	Live            bool                  `json:"live"`
-	MicrophoneName  string                `json:"microphone_name,omitempty"`
-	State           string                `json:"state"`
-	Directory       string                `json:"directory,omitempty"`
-	Microphone      string                `json:"microphone,omitempty"`
-	StartedAt       time.Time             `json:"started_at"`
-	CaptureOriginAt captureOrigin         `json:"capture_origin_at,omitempty"`
-	ElapsedSeconds  float64               `json:"elapsed_seconds"`
-	ClockAgeSeconds *float64              `json:"clock_age_seconds,omitempty"`
-	Tracks          map[string]track      `json:"tracks,omitempty"`
-	Error           string                `json:"error,omitempty"`
-	Warnings        []string              `json:"warnings,omitempty"`
-	Transcription   *transcription.Status `json:"transcription,omitempty"`
-	Capture         *captureHealth        `json:"capture,omitempty"`
+	RecordingFormatVersion   int                   `json:"recording_format_version,omitempty"`
+	TranscriptionPinRequired bool                  `json:"transcription_pin_required,omitempty"`
+	Note                     *meetingNote          `json:"note,omitempty"`
+	MeetingID                string                `json:"meeting_id,omitempty"`
+	Live                     bool                  `json:"live"`
+	MicrophoneName           string                `json:"microphone_name,omitempty"`
+	State                    string                `json:"state"`
+	Directory                string                `json:"directory,omitempty"`
+	Microphone               string                `json:"microphone,omitempty"`
+	StartedAt                time.Time             `json:"started_at"`
+	CaptureOriginAt          captureOrigin         `json:"capture_origin_at,omitempty"`
+	ElapsedSeconds           float64               `json:"elapsed_seconds"`
+	ClockAgeSeconds          *float64              `json:"clock_age_seconds,omitempty"`
+	Tracks                   map[string]track      `json:"tracks,omitempty"`
+	Error                    string                `json:"error,omitempty"`
+	Warnings                 []string              `json:"warnings,omitempty"`
+	Transcription            *transcription.Status `json:"transcription,omitempty"`
+	Capture                  *captureHealth        `json:"capture,omitempty"`
 }
 
 type paths struct {
 	home, socket, helper string
 	transcribe           bool
+	backend              string
+	backendExplicit      bool
 	meetingID            string
 	maxDuration          time.Duration
 }
@@ -150,6 +153,14 @@ func (s *session) snapshot() status {
 func (s *session) stopRecording() { s.once.Do(func() { close(s.stop) }) }
 
 func serve(p paths, output, mic string) error {
+	return serveWithRecordingWriter(p, output, mic, meeting.WriteJSON)
+}
+
+func serveWithRecordingWriter(p paths, output, mic string, write func(string, any) error) error {
+	backend, err := transcriptionBackend(p.backend)
+	if err != nil {
+		return err
+	}
 	// Deferred before the lock so the final status-line update is delivered
 	// after other commands can already read the stopped recording.
 	indicator := newIndicator(tmuxListener)
@@ -164,6 +175,9 @@ func serve(p paths, output, mic string) error {
 		if err := os.MkdirAll(root, 0700); err != nil {
 			return err
 		}
+		if err := meeting.SyncDir(p.home); err != nil {
+			return fmt.Errorf("persist recordings directory: %w", err)
+		}
 		output, err = os.MkdirTemp(root, time.Now().Format("2006-01-02T150405")+"-")
 	} else {
 		// Never reopen an existing directory, even an empty one.
@@ -171,6 +185,9 @@ func serve(p paths, output, mic string) error {
 	}
 	if err != nil {
 		return fmt.Errorf("create new recording directory: %w", err)
+	}
+	if err := meeting.SyncDir(filepath.Dir(output)); err != nil {
+		return fmt.Errorf("persist new recording directory: %w", err)
 	}
 	id, err := meeting.Ensure(output, p.meetingID)
 	if err != nil {
@@ -194,6 +211,10 @@ func serve(p paths, output, mic string) error {
 		if err := meeting.WriteJSON(filepath.Join(p.home, "latest-meeting.json"), note); err != nil {
 			return err
 		}
+	}
+	intent := backend.pin(id)
+	if err := initializeRecordingWithIntent(&s.status, write, intent); err != nil {
+		return err
 	}
 	if err := saveStatus(p, s.snapshot()); err != nil {
 		return err
@@ -317,6 +338,37 @@ func serve(p paths, output, mic string) error {
 	return err
 }
 
+func initializeRecording(s *status, write func(string, any) error) error {
+	return initializeRecordingWithIntent(s, write, transcription.OpenAIIntent(s.MeetingID))
+}
+
+// Neither capture nor provider startup may run until the marker and initial
+// session are durable. A failed pin write is visible but does not discard audio.
+func initializeRecordingWithIntent(s *status, write func(string, any) error, intent transcription.Intent) error {
+	s.RecordingFormatVersion = transcription.RecordingFormatVersion
+	s.TranscriptionPinRequired = true
+	marker := map[string]any{
+		"meeting_id": s.MeetingID, "recording_format_version": s.RecordingFormatVersion,
+		"transcription_pin_required": s.TranscriptionPinRequired,
+	}
+	if err := write(filepath.Join(s.Directory, transcription.RecordingMarkerFile), marker); err != nil {
+		return fmt.Errorf("persist recording format marker: %w", err)
+	}
+	if err := write(filepath.Join(s.Directory, "session.json"), s); err != nil {
+		return fmt.Errorf("persist initial recording session: %w", err)
+	}
+	if err := write(filepath.Join(s.Directory, transcription.IntentFile), intent); err != nil {
+		s.Transcription = transcriptionSetupFailure(intent, fmt.Errorf("persist recording transcription pin: %w", err))
+	}
+	return nil
+}
+
+func transcriptionSetupFailure(pin transcription.Intent, err error) *transcription.Status {
+	return &transcription.Status{MeetingID: pin.MeetingID, Backend: pin.Backend, Model: pin.Model, State: "degraded", Tracks: map[string]transcription.TrackStatus{
+		"microphone": {State: "degraded", Error: err.Error()}, "system": {State: "degraded", Error: err.Error()},
+	}}
+}
+
 func capture(p paths, s *session) error {
 	current := s.snapshot()
 	log, err := os.OpenFile(filepath.Join(current.Directory, "capture.log"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -328,18 +380,20 @@ func capture(p paths, s *session) error {
 	cmd.Env = captureEnvironment()
 	if p.transcribe {
 		cmd.Args = append(cmd.Args, "--stream", "true")
-		key, streamErr := auth.APIKey()
-		var runner *transcription.Runner
-		if streamErr == nil {
-			runner, streamErr = transcription.Start(current.Directory, key)
+		if current.Transcription == nil { // A pin write failure already disabled live transcription.
+			backend, err := transcriptionBackend(p.backend)
+			if err != nil {
+				return err
+			}
+			runner, streamErr := backend.start(current.Directory)
+			s.mu.Lock()
+			if streamErr != nil {
+				s.status.Transcription = transcriptionSetupFailure(backend.pin(current.MeetingID), streamErr)
+			} else {
+				s.transcriber = runner
+			}
+			s.mu.Unlock()
 		}
-		s.mu.Lock()
-		if streamErr != nil {
-			s.status.Transcription = &transcription.Status{Model: transcription.Model, State: "degraded", Tracks: map[string]transcription.TrackStatus{"microphone": {State: "degraded", Error: streamErr.Error()}, "system": {State: "degraded", Error: streamErr.Error()}}}
-		} else {
-			s.transcriber = runner
-		}
-		s.mu.Unlock()
 	}
 	cmd.Stderr = log
 	stdin, err := cmd.StdinPipe()
@@ -464,11 +518,7 @@ func saveStatus(p paths, s status) error {
 	}
 	data = append(data, '\n')
 	for _, path := range []string{filepath.Join(s.Directory, "session.json"), filepath.Join(p.home, "last.json")} {
-		tmp := path + ".tmp"
-		if err := os.WriteFile(tmp, data, 0600); err != nil {
-			return err
-		}
-		if err := os.Rename(tmp, path); err != nil {
+		if err := meeting.WriteFile(path, data); err != nil {
 			return err
 		}
 	}
@@ -479,7 +529,7 @@ func captureEnvironment() []string {
 	env := os.Environ()
 	result := make([]string, 0, len(env))
 	for _, entry := range env {
-		if !strings.HasPrefix(entry, "OPENAI_API_KEY=") {
+		if !strings.HasPrefix(entry, "OPENAI_API_KEY=") && !strings.HasPrefix(entry, "DEEPGRAM_API_KEY=") {
 			result = append(result, entry)
 		}
 	}

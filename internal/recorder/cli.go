@@ -24,15 +24,16 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix auth                         Enter or replace the saved OpenAI API key
   trailmix auth status                  Show whether a key is saved
   trailmix auth logout                  Remove the saved key
+  trailmix auth deepgram [status | logout]  Manage the saved Deepgram API key
   trailmix devices                      List microphone IDs
   trailmix doctor [--json]              Check the installation, permissions, and settings
-  trailmix start                        Record with transcription and open new meeting notes
-  trailmix record [--mic ID] [--output DIR] [--transcribe] [--max-duration 3h]  Low-level background capture
+  trailmix start [--backend openai|deepgram]  Record with transcription and open new meeting notes
+  trailmix record [--mic ID] [--output DIR] [--transcribe [--backend openai|deepgram]] [--max-duration 3h]  Low-level background capture
   trailmix toggle                       Start a meeting, or stop active capture
   trailmix open                         Open active or most recent meeting notes
   trailmix title --meeting ID TITLE      Rename a stopped meeting's note and sidecars
   trailmix title --meeting ID --pending  Retry a saved automatic title without generating
-  trailmix config [show | set KEY VALUE] Configure notes_root, template, microphone, recap.enabled, recap.auto_name
+  trailmix config [show | set KEY VALUE] Configure notes, microphone, recap, and transcription.backend
   trailmix status                       Show active or last recording as JSON
   trailmix status --tmux                Short recording label for a tmux status line
   trailmix stop                         Stop and finalize local tracks
@@ -50,7 +51,7 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
 
 For record, --output must be a new directory. The default is under TrailMix's recordings directory.
 The first recording may ask for Microphone and Screen & System Audio Recording access.
---transcribe sends both tracks to OpenAI using the key saved by trailmix auth.
+Transcribed recordings use transcription.backend (OpenAI if unset). Use --backend to override it for one recording.
 Credentials use $XDG_CONFIG_HOME/trailmix or ~/.config/trailmix on macOS and Linux.
 `
 
@@ -63,7 +64,7 @@ func Run(args []string) error {
 		return auth.Run(args[1:])
 	}
 	if args[0] == "config" {
-		return settings.Run(args[1:])
+		return configCommand(args[1:])
 	}
 	p, err := config()
 	if err != nil {
@@ -90,7 +91,22 @@ func Run(args []string) error {
 		return doctor(p, args[1:])
 	case "ask", "answers":
 		return runAnswers(p, args[0], args[1:])
-	case "start", "toggle", "open":
+	case "start":
+		flags := flag.NewFlagSet("start", flag.ContinueOnError)
+		backend := flags.String("backend", "", "transcription backend: openai or deepgram")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("usage: trailmix start [--backend openai|deepgram]")
+		}
+		if flags.NFlag() != 0 {
+			if err := p.selectBackend(*backend); err != nil {
+				return err
+			}
+		}
+		return workspace(p, "start")
+	case "toggle", "open":
 		if len(args) != 1 {
 			return fmt.Errorf("usage: trailmix %s", args[0])
 		}
@@ -142,6 +158,7 @@ func recordCommand(p paths, args []string) error {
 	mic := flags.String("mic", "", "microphone unique ID; defaults to the system input selected at start")
 	output := flags.String("output", "", "new recording directory")
 	transcribe := flags.Bool("transcribe", false, "stream both tracks to hosted transcription")
+	backend := flags.String("backend", "", "transcription backend: openai or deepgram; requires --transcribe")
 	flags.DurationVar(&p.maxDuration, "max-duration", defaultMaxDuration, "stop automatically after this long")
 	if args[0] == "_record" {
 		flags.StringVar(&p.meetingID, "meeting-id", "", "internal meeting association")
@@ -153,6 +170,23 @@ func recordCommand(p paths, args []string) error {
 		return errors.New("unexpected positional arguments")
 	}
 	p.transcribe = *transcribe
+	var micProvided, backendProvided bool
+	flags.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "mic":
+			micProvided = true
+		case "backend":
+			backendProvided = true
+		}
+	})
+	if backendProvided {
+		if !p.transcribe {
+			return errors.New("--backend requires --transcribe")
+		}
+		if err := p.selectBackend(*backend); err != nil {
+			return err
+		}
+	}
 	if p.maxDuration <= 0 {
 		return errors.New("--max-duration must be positive")
 	}
@@ -169,14 +203,11 @@ func recordCommand(p paths, args []string) error {
 	if err != nil {
 		return err
 	}
-	micProvided := false
-	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "mic" {
-			micProvided = true
-		}
-	})
 	if !micProvided {
 		*mic = preferences.Microphone
+	}
+	if p.transcribe && !p.backendExplicit {
+		p.backend = preferences.Transcription.Backend
 	}
 	s, err := launch(p, *output, *mic)
 	if err != nil {
@@ -254,13 +285,6 @@ func transcriptCommand(p paths, args []string) error {
 			return errors.New("stop the active recorder before retrying transcription")
 		}
 		defer guard.Close()
-		key, err := auth.APIKey()
-		if err != nil {
-			return err
-		}
-		if key == "" {
-			return errors.New("no saved OpenAI API key; run trailmix auth before retrying")
-		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 		nativeGuard, err := os.OpenFile(filepath.Join(*output, "capture.lock"), os.O_RDWR, 0600)
@@ -272,14 +296,19 @@ func transcriptCommand(p paths, args []string) error {
 			return errors.New("native capture is still finalizing; retry shortly")
 		}
 		workspace.Close() // Native guard now excludes recap; do not hold this through provider work.
-		prepare := exec.CommandContext(ctx, p.helper, "prepare-stream", "--output", *output)
-		prepare.Env = captureEnvironment()
-		// Repair output is progress. Stdout carries only the final state.
-		prepare.Stdout, prepare.Stderr = os.Stderr, os.Stderr
-		if err := prepare.Run(); err != nil {
-			return fmt.Errorf("prepare transcription audio: %w", err)
+		state, err := transcription.Retry(ctx, *output, auth.APIKey, func(ctx context.Context) error {
+			prepare := exec.CommandContext(ctx, p.helper, "prepare-stream", "--output", *output)
+			prepare.Env = captureEnvironment()
+			// Repair output is progress. Stdout carries only the final state.
+			prepare.Stdout, prepare.Stderr = os.Stderr, os.Stderr
+			if err := prepare.Run(); err != nil {
+				return fmt.Errorf("prepare transcription audio: %w", err)
+			}
+			return nil
+		})
+		if state.MeetingID == "" {
+			return err
 		}
-		state, err := transcription.Retry(ctx, *output, key)
 		if _, readErr := readMeeting(p, state.MeetingID); readErr == nil {
 			if exportErr := exportMeetingTranscript(p, state.MeetingID); exportErr != nil {
 				fmt.Fprintln(os.Stderr, "Transcript export:", exportErr)
@@ -372,11 +401,7 @@ func statusCommand(p paths, args []string) error {
 			if s.State == "interrupted" {
 				latest.State = "interrupted"
 			}
-			// Persist errors attached to the final session remain visible even
-			// when transcription/status.json is an older successful write.
-			if s.Transcription == nil || latest.UpdatedAt.After(s.Transcription.UpdatedAt) {
-				s.Transcription = &latest
-			}
+			s.Transcription = preferTranscriptionStatus(s.Transcription, &latest)
 		}
 	}
 	return printStatus(s)

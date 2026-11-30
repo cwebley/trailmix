@@ -15,6 +15,7 @@ import (
 	"github.com/cwebley/trailmix/internal/meeting"
 	"github.com/cwebley/trailmix/internal/navigation"
 	"github.com/cwebley/trailmix/internal/settings"
+	"github.com/cwebley/trailmix/internal/transcription"
 )
 
 func titleFixture(t *testing.T) (paths, meetingNote) {
@@ -38,12 +39,13 @@ func titleFixture(t *testing.T) (paths, meetingNote) {
 		}
 	}
 	s := status{Note: &note, MeetingID: note.ID, Directory: note.Directory, State: "stopped", StartedAt: now.Add(time.Second), ElapsedSeconds: 123.5}
-	for _, path := range []string{filepath.Join(note.Directory, "session.json"), filepath.Join(p.home, "last.json")} {
-		if err := meeting.WriteJSON(path, s); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if _, err := meeting.Ensure(note.Directory, note.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeRecording(&s, meeting.WriteJSON); err != nil || s.Transcription != nil {
+		t.Fatalf("recording intent setup: %v, %+v", err, s.Transcription)
+	}
+	if err := meeting.WriteJSON(filepath.Join(p.home, "last.json"), s); err != nil {
 		t.Fatal(err)
 	}
 	transcriptDir := filepath.Join(note.Directory, "transcription")
@@ -88,6 +90,8 @@ func TestTitleRenamesBundleAndMetadata(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	pinPath := filepath.Join(before.Directory, transcription.IntentFile)
+	pinBefore := readTitleTest(t, pinPath)
 	after, err := retitleForTest(p, before, "Engineering product standup")
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +123,12 @@ func TestTitleRenamesBundleAndMetadata(t *testing.T) {
 		if err := json.Unmarshal(readTitleTest(t, path), &s); err != nil || s.Note == nil || s.Note.Path != after.Path || !s.StartedAt.Equal(before.StartedAt.Add(time.Second)) || s.ElapsedSeconds != 123.5 {
 			t.Fatalf("changed status %s: %+v %v", path, s, err)
 		}
+		if s.RecordingFormatVersion != transcription.RecordingFormatVersion || !s.TranscriptionPinRequired {
+			t.Fatalf("lost recording discriminator in %s", path)
+		}
+	}
+	if !bytes.Equal(pinBefore, readTitleTest(t, pinPath)) {
+		t.Fatal("retitle changed the transcription pin")
 	}
 	id, err := meeting.Read(before.Directory)
 	if err != nil || id != before.ID {

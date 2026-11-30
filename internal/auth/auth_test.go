@@ -41,7 +41,7 @@ func command(t *testing.T, args ...string) *exec.Cmd {
 
 // Run the real prompt through a PTY. Check both visible output and terminal
 // restoration, rather than substituting a fake password reader.
-func enterKey(t *testing.T, input string, interrupt os.Signal) (string, error) {
+func enterKey(t *testing.T, input string, interrupt os.Signal, args ...string) (string, error) {
 	t.Helper()
 	rawMaster, terminal, err := pty.Open()
 	if err != nil {
@@ -69,7 +69,11 @@ func enterKey(t *testing.T, input string, interrupt os.Signal) (string, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := command(t)
+	cmd := command(t, args...)
+	prompt := "OpenAI API key: "
+	if len(args) > 0 && args[0] == "deepgram" {
+		prompt = "Deepgram API key: "
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = terminal, terminal, terminal
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -80,7 +84,7 @@ func enterKey(t *testing.T, input string, interrupt os.Signal) (string, error) {
 	defer func() { cmd.Process.Kill(); <-done }()
 	var output bytes.Buffer
 	buf := make([]byte, 4096)
-	for !strings.Contains(output.String(), "OpenAI API key: ") {
+	for !strings.Contains(output.String(), prompt) {
 		n, err := master.Read(buf)
 		output.Write(buf[:n])
 		if err != nil {
@@ -160,6 +164,51 @@ func TestAuthSavesReplacesAndRemovesPrivateXDGCredentials(t *testing.T) {
 	status, err := command(t, "status").CombinedOutput()
 	if err != nil || !bytes.Contains(status, []byte(`"configured": false`)) {
 		t.Fatalf("wrong logged-out status: %v %s", err, status)
+	}
+}
+
+func TestDeepgramAuthStoresAnIndependentPrivateKey(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("DEEPGRAM_API_KEY", "ignored-shell-secret")
+	if output, err := enterKey(t, "openai-secret\r", nil); err != nil {
+		t.Fatalf("OpenAI auth: %v %s", err, output)
+	}
+	for _, key := range []string{"deepgram-secret", "replacement-deepgram-secret"} {
+		output, err := enterKey(t, key+"\r", nil, "deepgram")
+		if err != nil || strings.Contains(output, key) {
+			t.Fatalf("Deepgram prompt failed or echoed the key: %v %q", err, output)
+		}
+		if got, err := auth.DeepgramAPIKey(); err != nil || got != key {
+			t.Fatalf("saved Deepgram key missing: %v", err)
+		}
+		status, err := command(t, "deepgram", "status").CombinedOutput()
+		if err != nil || !bytes.Contains(status, []byte(`"configured": true`)) || bytes.Contains(status, []byte(key)) {
+			t.Fatalf("unsafe Deepgram auth status: %v %s", err, status)
+		}
+	}
+	path := filepath.Join(root, "trailmix", "deepgram-credentials.json")
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("wrong private permissions for %s: %v", path, err)
+	}
+	// Corrupt credentials are redacted and can still be removed.
+	if err := os.WriteFile(path, []byte(`{"deepgram_api_key":"secret-malformed`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := command(t, "deepgram", "status").CombinedOutput(); err == nil || bytes.Contains(output, []byte("secret-malformed")) {
+		t.Fatalf("invalid Deepgram status leaked data or succeeded: %v %q", err, output)
+	}
+	if output, err := command(t, "deepgram", "logout").CombinedOutput(); err != nil {
+		t.Fatalf("Deepgram logout: %v %s", err, output)
+	}
+	if got, err := auth.DeepgramAPIKey(); err != nil || got != "" {
+		t.Fatalf("Deepgram logout retained or fell back to a key: %v", err)
+	}
+	if got, err := auth.APIKey(); err != nil || got != "openai-secret" {
+		t.Fatalf("Deepgram auth changed the OpenAI key: %v", err)
+	}
+	if output, err := command(t, "deepgram", "argv-secret").CombinedOutput(); err == nil || bytes.Contains(output, []byte("argv-secret")) {
+		t.Fatalf("Deepgram auth accepted or printed an unexpected argument: %v %q", err, output)
 	}
 }
 

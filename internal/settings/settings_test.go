@@ -17,7 +17,7 @@ func TestSettingsUseXDGAndNormalizeInvocationPaths(t *testing.T) {
 		t.Fatalf("relative XDG fallback: %s %v", path, err)
 	}
 	cfg, err := settings.Read()
-	if err != nil || cfg.NotesRoot != filepath.Join(home, "Documents", "TrailMix") || cfg.Microphone != "" {
+	if err != nil || cfg.NotesRoot != filepath.Join(home, "Documents", "TrailMix") || cfg.Microphone != "" || cfg.Transcription.Backend != settings.BackendOpenAI {
 		t.Fatalf("defaults: %+v %v", cfg, err)
 	}
 	xdg := filepath.Join(home, "xdg")
@@ -52,6 +52,44 @@ func TestSettingsUseXDGAndNormalizeInvocationPaths(t *testing.T) {
 	info, err := os.Stat(filepath.Join(xdg, "trailmix", "settings.json"))
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("settings permissions: %v %v", info, err)
+	}
+}
+
+func TestTranscriptionBackendRejectsUnknownAndPreservesDefault(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	path, err := settings.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"recap":{"enabled":false}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := settings.Read(); err != nil || cfg.Transcription.Backend != settings.BackendOpenAI || cfg.Recap.Enabled {
+		t.Fatalf("old settings lost defaults: %+v, %v", cfg, err)
+	}
+	if err := settings.Run([]string{"set", "transcription.backend", settings.BackendDeepgram}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", "whisper", "nova-3"} {
+		if err := settings.Run([]string{"set", "transcription.backend", name}); err == nil {
+			t.Errorf("invalid backend %q accepted", name)
+		}
+	}
+	if cfg, err := settings.Read(); err != nil || cfg.Transcription.Backend != settings.BackendDeepgram || cfg.Recap.Enabled {
+		t.Fatalf("backend update lost sibling settings: %+v, %v", cfg, err)
+	}
+	for _, raw := range []string{`null`, `{}`, `{"backend":null}`, `{"backed":"deepgram"}`} {
+		if err := os.WriteFile(path, []byte(`{"transcription":`+raw+`}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := settings.Read(); err == nil {
+			t.Errorf("bad transcription settings %s silently fell back", raw)
+		}
 	}
 }
 

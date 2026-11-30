@@ -7,9 +7,24 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cwebley/trailmix/internal/meeting"
+	"github.com/cwebley/trailmix/internal/transcription"
 )
+
+func TestNewerSessionStatusDoesNotReplaceDurableUsage(t *testing.T) {
+	latest := transcription.Status{AttemptID: "new-attempt", State: "interrupted", UpdatedAt: time.Now(),
+		Tracks: map[string]transcription.TrackStatus{"microphone": {SubmittedSeconds: .1, UncertainSubmissionSeconds: .2}}}
+	session := transcription.Status{AttemptID: "old-attempt", State: "degraded", UpdatedAt: latest.UpdatedAt.Add(time.Second),
+		Tracks: map[string]transcription.TrackStatus{"microphone": {SubmittedSeconds: .05, Error: "failed to persist status"}}}
+	got := preferTranscriptionStatus(&session, &latest)
+	track := got.Tracks["microphone"]
+	if got.AttemptID != latest.AttemptID || got.State != "interrupted" || track.SubmittedSeconds != .1 ||
+		track.UncertainSubmissionSeconds != .2 || track.Error != session.Tracks["microphone"].Error {
+		t.Fatalf("incorrect status merge: %+v", got)
+	}
+}
 
 func TestTranscriptCLISelectsAssociatedMeeting(t *testing.T) {
 	p := testPaths(t)

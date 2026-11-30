@@ -1,6 +1,7 @@
 package transcription
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -14,8 +15,46 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cwebley/trailmix/internal/meeting"
 	"github.com/gorilla/websocket"
 )
+
+func start(dir, key, url string, finished bool) (*Runner, error) {
+	return startTestBackend(dir, openAIBackend{url: url, key: key, model: Model}, finished)
+}
+
+func startTestBackend(dir string, backend turnBackend, finished bool) (*Runner, error) {
+	s, err := openTestStore(dir)
+	if err != nil {
+		return nil, err
+	}
+	return runWithStore(dir, s, backend, finished), nil
+}
+
+func openTestStore(dir string) (*store, error) {
+	// These tests replay historical queues through the same admission and store
+	// as production retry, with an in-process backend in place of the endpoint.
+	if _, err := os.Stat(filepath.Join(dir, "session.json")); os.IsNotExist(err) {
+		id, err := meeting.Ensure(dir, "")
+		if err != nil {
+			return nil, err
+		}
+		if err := meeting.WriteJSON(filepath.Join(dir, "session.json"), map[string]any{
+			"meeting_id": id, "directory": dir, "state": "stopped", "started_at": time.Now().UTC(),
+		}); err != nil {
+			return nil, err
+		}
+	}
+	pin, guard, err := admitIntent(dir, true, meeting.WriteJSON)
+	if err != nil {
+		return nil, err
+	}
+	s, err := openStore(dir, pin, guard)
+	if err != nil {
+		guard.Close()
+	}
+	return s, err
+}
 
 // Exercise actual files and WebSocket frames, including server events arriving
 // while the client is still submitting audio. No credentials or devices needed.
@@ -24,6 +63,11 @@ func testServer(t *testing.T, serve func(*websocket.Conn)) string {
 }
 
 func testServerExpiry(t *testing.T, expiry int64, serve func(*websocket.Conn)) string {
+	t.Helper()
+	return testServerRoute(t, expiry, func(_ string, c *websocket.Conn) { serve(c) })
+}
+
+func testServerRoute(t *testing.T, expiry int64, serve func(string, *websocket.Conn)) string {
 	t.Helper()
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer test-key" {
@@ -45,8 +89,8 @@ func testServerExpiry(t *testing.T, expiry int64, serve func(*websocket.Conn)) s
 							Type string
 							Rate int
 						}
-						Transcription struct{ Model string }
-						TurnDetection any `json:"turn_detection"`
+						Transcription struct{ Model, Delay string }
+						TurnDetection json.RawMessage `json:"turn_detection"`
 					}
 				}
 			}
@@ -54,11 +98,14 @@ func testServerExpiry(t *testing.T, expiry int64, serve func(*websocket.Conn)) s
 		if err := c.ReadJSON(&config); err != nil {
 			return
 		}
-		if config.Type != "session.update" || config.Session.Type != "transcription" || config.Session.Audio.Input.Format.Rate != 24000 || config.Session.Audio.Input.Transcription.Model != Model || config.Session.Audio.Input.TurnDetection != nil {
+		input := config.Session.Audio.Input
+		if config.Type != "session.update" || config.Session.Type != "transcription" ||
+			input.Format.Type != "audio/pcm" || input.Format.Rate != 24000 ||
+			input.Transcription.Model != Model || input.Transcription.Delay != "low" || string(input.TurnDetection) != "null" {
 			t.Errorf("wrong session config: %+v", config)
 		}
 		_ = c.WriteJSON(map[string]any{"type": "session.updated", "session": map[string]any{"id": "test-session", "expires_at": expiry}})
-		serve(c)
+		serve(r.URL.Path, c)
 	}))
 	t.Cleanup(s.Close)
 	return "ws" + strings.TrimPrefix(s.URL, "http")
@@ -128,7 +175,7 @@ func TestTwoTracksOutOfOrderFinalsAndRetryDeduplication(t *testing.T) {
 				_ = c.WriteJSON(map[string]any{"type": "input_audio_buffer.committed", "item_id": id})
 				if len(ids) == 2 {
 					for _, i := range []int{1, 0, 1} {
-						_ = c.WriteJSON(map[string]any{"type": "conversation.item.input_audio_transcription.completed", "item_id": ids[i], "transcript": fmt.Sprintf("turn %d", i), "usage": map[string]any{"type": "duration", "seconds": 1}})
+						_ = c.WriteJSON(map[string]any{"type": "conversation.item.input_audio_transcription.completed", "item_id": ids[i], "transcript": fmt.Sprintf("turn %d", i), "usage": map[string]any{"type": "duration", "seconds": i + 1}})
 					}
 				}
 			}
@@ -159,6 +206,14 @@ func TestTwoTracksOutOfOrderFinalsAndRetryDeduplication(t *testing.T) {
 		if p.Start != []float64{2, 3, 12, 13}[i] || p.End-p.Start > .801 || p.MeetingID == "" || p.SessionID != "test-session" || p.Version != 1 {
 			t.Fatalf("incorrect evidence mapping: %+v", p)
 		}
+		var usage struct {
+			Type    string `json:"type"`
+			Seconds int    `json:"seconds"`
+		}
+		if err := json.Unmarshal(p.Usage, &usage); err != nil || usage.Type != "duration" || usage.Seconds != i/2+1 ||
+			p.ItemID != fmt.Sprintf("item-%d", i/2) || p.Text != fmt.Sprintf("turn %d", i/2) {
+			t.Fatalf("OpenAI final provenance misbound: %+v, usage: %s, error: %v", p, p.Usage, err)
+		}
 	}
 	before, _ := os.ReadFile(filepath.Join(dir, "transcription", passages[0].ID+".passage.json"))
 	r, err = start(dir, "test-key", url, true)
@@ -176,6 +231,7 @@ func TestTwoTracksOutOfOrderFinalsAndRetryDeduplication(t *testing.T) {
 
 func TestLiveDeltasBeforeCommitAndTrailingFlush(t *testing.T) {
 	url := testServer(t, func(c *websocket.Conn) {
+		var batches [][]byte
 		for {
 			var e map[string]any
 			if c.ReadJSON(&e) != nil {
@@ -183,12 +239,18 @@ func TestLiveDeltasBeforeCommitAndTrailingFlush(t *testing.T) {
 			}
 			switch e["type"] {
 			case "input_audio_buffer.append":
-				pcm, _ := base64.StdEncoding.DecodeString(e["audio"].(string))
-				if len(pcm) == 0 || len(pcm)%2 != 0 {
+				pcm, err := base64.StdEncoding.DecodeString(e["audio"].(string))
+				if err != nil || len(pcm) == 0 || len(pcm)%2 != 0 {
 					t.Error("bad PCM payload")
 				}
+				batches = append(batches, pcm)
 				_ = c.WriteJSON(map[string]any{"type": "conversation.item.input_audio_transcription.delta", "item_id": "live", "delta": "counting "})
 			case "input_audio_buffer.commit":
+				if len(batches) != 2 || len(batches[0]) != 2400 || len(batches[1]) != 2400 ||
+					binary.LittleEndian.Uint16(batches[0]) != 4000 || string(batches[1]) != string(make([]byte, 2400)) ||
+					e["event_id"] != "microphone-000000000000" {
+					t.Error("short turn did not send the expected audio, zero padding and commit ID")
+				}
 				// Even a completion preceding its acknowledgment must bind by ID.
 				_ = c.WriteJSON(map[string]any{"type": "conversation.item.input_audio_transcription.completed", "item_id": "live", "transcript": "counting one two"})
 				_ = c.WriteJSON(map[string]any{"type": "input_audio_buffer.committed", "item_id": "live"})
@@ -214,6 +276,9 @@ func TestLiveDeltasBeforeCommitAndTrailingFlush(t *testing.T) {
 	passages, state, err := Read(dir)
 	if err != nil || state.State != "complete" || len(passages) != 1 || passages[0].Start != 42.25 || passages[0].End != 42.3 || passages[0].Bytes != 2400 {
 		t.Fatalf("trailing padded turn lost source range: %+v %+v %v", passages, state, err)
+	}
+	if submitted := state.Tracks["microphone"].SubmittedSeconds; submitted != .1 {
+		t.Errorf("submitted duration = %v; must still include padding", submitted)
 	}
 }
 
@@ -420,12 +485,28 @@ func TestMissingQueueReportsOriginalCaptureRange(t *testing.T) {
 
 func TestIdleSessionRetiresBeforeMoreSpeech(t *testing.T) {
 	var connections atomic.Int32
+	originalAudio := make(chan []byte, 1)
+	replayedAudio := make(chan []byte, 1)
 	url := testServerExpiry(t, time.Now().Add(61*time.Second).Unix(), func(c *websocket.Conn) {
-		connections.Add(1)
+		session := connections.Add(1)
+		sawFirstAppend := false
 		for {
 			var e map[string]any
 			if c.ReadJSON(&e) != nil {
 				return
+			}
+			if e["type"] == "input_audio_buffer.append" && !sawFirstAppend {
+				sawFirstAppend = true
+				pcm, err := base64.StdEncoding.DecodeString(e["audio"].(string))
+				if err != nil {
+					t.Error(err)
+				}
+				switch session {
+				case 1:
+					originalAudio <- pcm
+				case 2:
+					replayedAudio <- pcm
+				}
 			}
 			if e["type"] == "input_audio_buffer.commit" {
 				_ = c.WriteJSON(map[string]any{"type": "input_audio_buffer.committed", "item_id": "item"})
@@ -442,12 +523,19 @@ func TestIdleSessionRetiresBeforeMoreSpeech(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { r.Finish() })
-	await(t, func() bool { return connections.Load() >= 2 })
+	await(t, func() bool { return len(originalAudio) == 1 && len(replayedAudio) == 1 })
+	original, replayed := <-originalAudio, <-replayedAudio
+	if len(original) != 9600 || !bytes.Equal(replayed, original) {
+		t.Fatal("replacement session did not receive the same partial PCM before new audio")
+	}
 	q.chunk(t, 2.2, .6, false, false)
 	r.Finish()
 	passages, state, err := Read(dir)
 	if err != nil || state.State != "complete" || len(passages) != 1 || passages[0].Start != 2 {
 		t.Fatalf("idle rollover dropped partial speech: %+v %+v %v", passages, state, err)
+	}
+	if submitted := state.Tracks["microphone"].SubmittedSeconds; submitted != 1 {
+		t.Errorf("submitted duration = %v; must still include the .2s replay", submitted)
 	}
 }
 

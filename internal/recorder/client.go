@@ -42,6 +42,9 @@ func launch(p paths, output, mic string) (status, error) {
 		return status{}, err
 	}
 	if s.Live {
+		if p.backendExplicit {
+			return status{}, errors.New("cannot select --backend while a recording is active; stop it first")
+		}
 		return s, nil
 	}
 	if _, err := os.Stat(p.helper); err != nil {
@@ -60,7 +63,11 @@ func launch(p paths, output, mic string) (status, error) {
 	if err != nil {
 		return status{}, err
 	}
-	cmd := exec.Command(executable, "_record", "--output", output, "--mic", mic, fmt.Sprintf("--transcribe=%t", p.transcribe), "--max-duration", p.maxDuration.String(), "--meeting-id", p.meetingID)
+	args := []string{"_record", "--output", output, "--mic", mic, fmt.Sprintf("--transcribe=%t", p.transcribe), "--max-duration", p.maxDuration.String(), "--meeting-id", p.meetingID}
+	if p.backend != "" {
+		args = append(args, "--backend", p.backend)
+	}
+	cmd := exec.Command(executable, args...)
 	cmd.Env = append(os.Environ(), "TRAILMIX_HOME="+p.home, "TRAILMIX_CAPTURE_HELPER="+p.helper)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Stdout, cmd.Stderr = log, log

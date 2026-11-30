@@ -76,13 +76,40 @@ func readTranscript(dir, expectedID string) (transcriptSnapshot, error) {
 		if session.Transcription.MeetingID != "" && session.Transcription.MeetingID != id {
 			return result, errors.New("session transcript identity mismatch")
 		}
-		result.Transcription = *session.Transcription
+		result.Transcription = *preferTranscriptionStatus(session.Transcription, &state)
 		result.Transcription.MeetingID = id
 	}
-	if state.State == "interrupted" {
-		result.Transcription.State = "interrupted"
-	}
 	return result, nil
+}
+
+// A newer session can hold an error that status.json missed. Its counters,
+// however, are still a snapshot and cannot supersede the accounting ledger.
+func preferTranscriptionStatus(session, latest *transcription.Status) *transcription.Status {
+	if session == nil || !session.UpdatedAt.After(latest.UpdatedAt) {
+		return latest
+	}
+	result := *session
+	result.AttemptID = latest.AttemptID
+	result.LegacyUsageIncomplete = latest.LegacyUsageIncomplete
+	result.UsageUnavailable = latest.UsageUnavailable
+	result.CostEstimateUnavailable = latest.CostEstimateUnavailable
+	if latest.AttemptID != "" {
+		result.Tracks = make(map[string]transcription.TrackStatus, len(session.Tracks))
+		for name, track := range session.Tracks {
+			result.Tracks[name] = track
+		}
+		for name, account := range latest.Tracks {
+			t := result.Tracks[name]
+			t.SubmittedSeconds = account.SubmittedSeconds
+			t.UncertainSubmissionSeconds = account.UncertainSubmissionSeconds
+			t.EstimatedUSD = account.EstimatedUSD
+			result.Tracks[name] = t
+		}
+	}
+	if latest.State == "interrupted" {
+		result.State = "interrupted"
+	}
+	return &result
 }
 
 // Native capture holds this lock until finalization. Only infer an interrupted

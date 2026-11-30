@@ -1,4 +1,4 @@
-// Package auth stores the user's hosted-provider credential in the XDG config
+// Package auth stores hosted-provider credentials in the XDG config
 // directory. It does not use shell variables, checkout files, or an OS keychain.
 package auth
 
@@ -20,11 +20,16 @@ import (
 	"github.com/cwebley/trailmix/internal/cliout"
 )
 
-type credentials struct {
-	OpenAIAPIKey string `json:"openai_api_key"`
+type provider struct {
+	name, file, field, command string
 }
 
-func credentialsPath() (string, error) {
+var (
+	openAI   = provider{"OpenAI", "credentials.json", "openai_api_key", "trailmix auth"}
+	deepgram = provider{"Deepgram", "deepgram-credentials.json", "deepgram_api_key", "trailmix auth deepgram"}
+)
+
+func (p provider) path() (string, error) {
 	base := os.Getenv("XDG_CONFIG_HOME")
 	// The XDG specification treats relative environment paths as invalid.
 	if !filepath.IsAbs(base) {
@@ -37,20 +42,25 @@ func credentialsPath() (string, error) {
 		}
 		base = filepath.Join(home, ".config")
 	}
-	return filepath.Join(base, "trailmix", "credentials.json"), nil
+	return filepath.Join(base, "trailmix", p.file), nil
 }
 
-// APIKey returns an empty string when logged out. Both recording and retry use
-// this lookup; logout cannot silently reveal a second key from .env or the shell.
-func APIKey() (string, error) {
-	path, err := credentialsPath()
+// APIKey reads the saved OpenAI key for recording and retry, without falling
+// back to .env or the shell. It returns an empty string when logged out.
+func APIKey() (string, error) { return openAI.key() }
+
+// DeepgramAPIKey reads only the saved Deepgram key.
+func DeepgramAPIKey() (string, error) { return deepgram.key() }
+
+func (p provider) key() (string, error) {
+	path, err := p.path()
 	if err != nil {
 		return "", err
 	}
-	return read(path)
+	return p.read(path)
 }
 
-func read(path string) (string, error) {
+func (p provider) read(path string) (string, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
@@ -61,14 +71,15 @@ func read(path string) (string, error) {
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, 16*1024+1))
 	if err != nil {
-		return "", errors.New("cannot read saved credentials; run trailmix auth to replace them")
+		return "", fmt.Errorf("cannot read saved credentials; run %s to replace them", p.command)
 	}
-	var saved credentials
+	var saved map[string]json.RawMessage
+	var key string
 	// Never include JSON parser errors: they can contain credential text.
-	if len(data) > 16*1024 || json.Unmarshal(data, &saved) != nil || !validKey(saved.OpenAIAPIKey) {
-		return "", fmt.Errorf("invalid credentials in %s; run trailmix auth to replace them", path)
+	if len(data) > 16*1024 || json.Unmarshal(data, &saved) != nil || json.Unmarshal(saved[p.field], &key) != nil || !validKey(key) {
+		return "", fmt.Errorf("invalid credentials in %s; run %s to replace them", path, p.command)
 	}
-	return saved.OpenAIAPIKey, nil
+	return key, nil
 }
 
 func validKey(key string) bool {
@@ -83,7 +94,7 @@ func validKey(key string) bool {
 	return true
 }
 
-func save(path, key string) error {
+func (p provider) save(path, key string) error {
 	directory := filepath.Dir(path)
 	var created []string
 	for parent := directory; ; parent = filepath.Dir(parent) {
@@ -117,7 +128,7 @@ func save(path, key string) error {
 	if err := f.Chmod(0600); err != nil {
 		return err
 	}
-	if err := json.NewEncoder(f).Encode(credentials{OpenAIAPIKey: key}); err != nil {
+	if err := json.NewEncoder(f).Encode(map[string]string{p.field: key}); err != nil {
 		return err
 	}
 	if err := f.Sync(); err != nil {
@@ -181,10 +192,10 @@ func (r promptReader) Read(data []byte) (int, error) {
 	}
 }
 
-func prompt() (string, error) {
+func (p provider) prompt() (string, error) {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
-		return "", errors.New("run trailmix auth in an interactive terminal to enter the key without echo")
+		return "", fmt.Errorf("run %s in an interactive terminal to enter the key without echo", p.command)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 	defer cancel()
@@ -205,7 +216,7 @@ func prompt() (string, error) {
 		io.Reader
 		io.Writer
 	}{promptReader{ctx: ctx, fd: fd}, os.Stderr}, "")
-	key, err := terminal.ReadPassword("OpenAI API key: ")
+	key, err := terminal.ReadPassword(p.name + " API key: ")
 	if err != nil || ctx.Err() != nil {
 		fmt.Fprint(os.Stderr, "\r\n")
 		return "", errors.New("authentication canceled; saved credentials were not changed")
@@ -218,17 +229,23 @@ func prompt() (string, error) {
 }
 
 const usage = `Usage:
-  trailmix auth          Enter or replace the saved OpenAI API key
-  trailmix auth status   Show whether a key is saved, without displaying it
-  trailmix auth logout   Remove the saved key
+  trailmix auth                  Enter or replace the saved OpenAI API key
+  trailmix auth status           Show whether the OpenAI key is saved
+  trailmix auth logout           Remove the saved OpenAI key
+  trailmix auth deepgram         Enter or replace the saved Deepgram API key
+  trailmix auth deepgram status  Show whether the Deepgram key is saved
+  trailmix auth deepgram logout  Remove the saved Deepgram key
 
-Credentials: $XDG_CONFIG_HOME/trailmix/credentials.json
-Default:     ~/.config/trailmix/credentials.json on macOS and Linux
+Credentials use $XDG_CONFIG_HOME/trailmix or ~/.config/trailmix on macOS and Linux.
 `
 
 // Run implements the terminal auth workflow. Saving a key does not verify
 // provider access; the first transcription request exercises that separately.
 func Run(args []string) error {
+	p := openAI
+	if len(args) > 0 && args[0] == "deepgram" {
+		p, args = deepgram, args[1:]
+	}
 	if len(args) > 1 {
 		return errors.New(usage)
 	}
@@ -239,19 +256,19 @@ func Run(args []string) error {
 	if len(args) == 1 && args[0] != "status" && args[0] != "logout" {
 		return errors.New(usage)
 	}
-	path, err := credentialsPath()
+	path, err := p.path()
 	if err != nil {
 		return err
 	}
 	if len(args) == 0 {
-		key, err := prompt()
+		key, err := p.prompt()
 		if err != nil {
 			return err
 		}
-		if err := save(path, key); err != nil {
+		if err := p.save(path, key); err != nil {
 			return fmt.Errorf("save credentials: %w", err)
 		}
-		fmt.Printf("OpenAI API key saved to %s\n", path)
+		fmt.Printf("%s API key saved to %s\n", p.name, path)
 		return nil
 	}
 	if args[0] == "logout" {
@@ -264,10 +281,10 @@ func Run(args []string) error {
 				return fmt.Errorf("persist credential removal: %w", err)
 			}
 		}
-		fmt.Println("Saved OpenAI API key removed.")
+		fmt.Printf("Saved %s API key removed.\n", p.name)
 		return nil
 	}
-	key, err := read(path)
+	key, err := p.read(path)
 	if err != nil {
 		return err
 	}

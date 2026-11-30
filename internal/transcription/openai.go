@@ -14,9 +14,16 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const endpoint = "wss://api.openai.com/v1/realtime?intent=transcription"
+const (
+	endpoint = "wss://api.openai.com/v1/realtime?intent=transcription"
+	Model    = "gpt-live-transcribe"
+)
 
-type serverEvent struct {
+type openAIBackend struct {
+	url, key, model string
+}
+
+type openAIEvent struct {
 	Type           string          `json:"type"`
 	ItemID         string          `json:"item_id"`
 	PreviousItemID string          `json:"previous_item_id"`
@@ -40,10 +47,10 @@ type pendingTurn struct {
 // One writer, one reader. The mutex protects item reconciliation and persistence;
 // network writes never hold it. Commit acknowledgments bind locally ordered turns
 // to provider item IDs; final events may then arrive in any order.
-type provider struct {
+type openAISession struct {
 	conn       *websocket.Conn
 	mu         sync.Mutex
-	store      *store
+	results    turnResults
 	track      string
 	key        string
 	session    string
@@ -51,14 +58,18 @@ type provider struct {
 	err        error
 	waiting    *pendingTurn
 	items      map[string]pendingTurn
-	early      map[string][]serverEvent
+	early      map[string][]openAIEvent
 	seen       map[string]bool
 	ack        chan struct{}
 	done       chan struct{}
 	stopCancel func() bool
 }
 
-func connect(ctx context.Context, url, key, track string, s *store) (*provider, error) {
+func (b openAIBackend) open(ctx context.Context, track string, results turnResults) (turnSession, error) {
+	if b.key == "" {
+		return nil, errors.New("no saved OpenAI API key; run trailmix auth, then retry; local audio retained")
+	}
+	url, key := b.url, b.key
 	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second, Proxy: http.ProxyFromEnvironment}
 	c, response, err := dialer.DialContext(ctx, url, http.Header{"Authorization": {"Bearer " + key}})
 	if err != nil {
@@ -68,13 +79,13 @@ func connect(ctx context.Context, url, key, track string, s *store) (*provider, 
 		}
 		return nil, errors.New(strings.ReplaceAll(err.Error(), key, "[redacted]"))
 	}
-	p := &provider{conn: c, store: s, track: track, key: key, expires: time.Now().Add(55 * time.Minute), items: map[string]pendingTurn{}, early: map[string][]serverEvent{}, seen: map[string]bool{}, ack: make(chan struct{}, 1), done: make(chan struct{})}
+	p := &openAISession{conn: c, results: results, track: track, key: key, expires: time.Now().Add(55 * time.Minute), items: map[string]pendingTurn{}, early: map[string][]openAIEvent{}, seen: map[string]bool{}, ack: make(chan struct{}, 1), done: make(chan struct{})}
 	p.stopCancel = context.AfterFunc(ctx, func() { c.Close() })
 	c.SetReadLimit(2 * 1024 * 1024)
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if err = p.write(map[string]any{"type": "session.update", "session": map[string]any{"type": "transcription", "audio": map[string]any{"input": map[string]any{"format": map[string]any{"type": "audio/pcm", "rate": 24000}, "transcription": map[string]any{"model": Model, "delay": "low"}, "turn_detection": nil}}}}); err == nil {
+	if err = p.write(map[string]any{"type": "session.update", "session": map[string]any{"type": "transcription", "audio": map[string]any{"input": map[string]any{"format": map[string]any{"type": "audio/pcm", "rate": 24000}, "transcription": map[string]any{"model": b.model, "delay": "low"}, "turn_detection": nil}}}}); err == nil {
 		for {
-			var e serverEvent
+			var e openAIEvent
 			if err = c.ReadJSON(&e); err != nil {
 				break
 			}
@@ -98,11 +109,11 @@ func connect(ctx context.Context, url, key, track string, s *store) (*provider, 
 	return p, nil
 }
 
-func (p *provider) eventError(e serverEvent) error {
+func (p *openAISession) eventError(e openAIEvent) error {
 	return fmt.Errorf("provider %s: %s", e.Type, strings.ReplaceAll(e.Error.Message, p.key, "[redacted]"))
 }
 
-func (p *provider) sessionInfo(e serverEvent) {
+func (p *openAISession) sessionInfo(e openAIEvent) {
 	if e.Session.ID != "" {
 		p.session = e.Session.ID
 	}
@@ -114,12 +125,12 @@ func (p *provider) sessionInfo(e serverEvent) {
 	}
 }
 
-func (p *provider) write(value any) error {
+func (p *openAISession) write(value any) error {
 	_ = p.conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
 	return p.conn.WriteJSON(value)
 }
 
-func (p *provider) health() error {
+func (p *openAISession) health() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.err != nil {
@@ -133,18 +144,22 @@ func (p *provider) health() error {
 	return nil
 }
 
-func (p *provider) append(pcm []byte) error {
+func (p *openAISession) append(pcm []byte) error {
 	if err := p.health(); err != nil {
 		return err
 	}
-	if err := p.write(map[string]any{"type": "input_audio_buffer.append", "audio": base64.StdEncoding.EncodeToString(pcm)}); err != nil {
-		return err
-	}
-	p.store.addSubmitted(p.track, float64(len(pcm))/48000)
-	return nil
+	frame := map[string]any{"type": "input_audio_buffer.append", "audio": base64.StdEncoding.EncodeToString(pcm)}
+	return p.results.submitAudio(p.track, len(pcm), func() error { return p.write(frame) })
 }
 
-func (p *provider) commit(t turn) error {
+func (p *openAISession) commit(t turn) error {
+	// Realtime commits require at least 100ms. Only pad provider input,
+	// leaving the captured range and passage identity unchanged.
+	if !t.Silence && t.Bytes < 4800 {
+		if err := p.append(make([]byte, 4800-t.Bytes)); err != nil {
+			return err
+		}
+	}
 	if err := p.health(); err != nil {
 		return err
 	}
@@ -174,10 +189,10 @@ func (p *provider) commit(t turn) error {
 	}
 }
 
-func (p *provider) receive() {
+func (p *openAISession) receive() {
 	defer close(p.done)
 	for {
-		var e serverEvent
+		var e openAIEvent
 		err := p.conn.ReadJSON(&e)
 		p.mu.Lock()
 		if err == nil {
@@ -193,7 +208,7 @@ func (p *provider) receive() {
 	}
 }
 
-func (p *provider) handle(e serverEvent) error {
+func (p *openAISession) handle(e openAIEvent) error {
 	switch e.Type {
 	case "error", "conversation.item.input_audio_transcription.failed":
 		return p.eventError(e)
@@ -226,7 +241,7 @@ func (p *provider) handle(e serverEvent) error {
 			if p.seen[e.ItemID] && !ok {
 				return nil
 			}
-			return p.store.addProvisional(p.track, e.ItemID, e.Delta)
+			return p.results.addProvisional(p.track, e.ItemID, e.Delta)
 		}
 		if !ok {
 			if p.seen[e.ItemID] {
@@ -239,7 +254,9 @@ func (p *provider) handle(e serverEvent) error {
 			return nil
 		}
 		if e.Type == "conversation.item.input_audio_transcription.completed" {
-			if err := p.store.finalize(item.turn, e, p.session, item.at); err != nil {
+			if err := p.results.finalize(item.turn, finalResult{
+				itemID: e.ItemID, sessionID: p.session, text: e.Transcript, usage: e.Usage, committed: item.at,
+			}); err != nil {
 				return err
 			}
 			delete(p.items, e.ItemID)
@@ -250,14 +267,16 @@ func (p *provider) handle(e serverEvent) error {
 
 // retireUncommitted drops provisional text not bound to a committed item.
 // Callers hold p.mu.
-func (p *provider) retireUncommitted() {
-	p.store.retireProvisional(p.track, func(item string) bool {
+func (p *openAISession) retireUncommitted() {
+	p.results.retireProvisional(p.track, func(item string) bool {
 		_, ok := p.items[item]
 		return ok
 	})
 }
 
-func (p *provider) drain(ctx context.Context) error {
+func (p *openAISession) renewalDue() bool { return time.Now().After(p.expires) }
+
+func (p *openAISession) drain(ctx context.Context) error {
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -278,9 +297,9 @@ func (p *provider) drain(ctx context.Context) error {
 	}
 }
 
-func (p *provider) close() {
+func (p *openAISession) close() {
 	p.stopCancel()
 	p.conn.Close()
 	<-p.done
-	p.store.retireProvisional(p.track, func(string) bool { return false })
+	p.results.retireProvisional(p.track, func(string) bool { return false })
 }

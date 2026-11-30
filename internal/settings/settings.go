@@ -16,12 +16,48 @@ import (
 )
 
 type Settings struct {
-	NotesRoot  string    `json:"notes_root"`
-	Template   string    `json:"template,omitempty"`
-	Microphone string    `json:"microphone,omitempty"`
-	Assistant  Assistant `json:"assistant"`
-	Terminal   Terminal  `json:"terminal"`
-	Recap      Recap     `json:"recap"`
+	NotesRoot     string        `json:"notes_root"`
+	Template      string        `json:"template,omitempty"`
+	Microphone    string        `json:"microphone,omitempty"`
+	Assistant     Assistant     `json:"assistant"`
+	Terminal      Terminal      `json:"terminal"`
+	Recap         Recap         `json:"recap"`
+	Transcription Transcription `json:"transcription"`
+}
+
+const (
+	BackendOpenAI   = "openai"
+	BackendDeepgram = "deepgram"
+)
+
+// Transcription selects the backend for future transcribed recordings. It
+// does not enable transcription for capture-only recordings.
+type Transcription struct {
+	Backend string `json:"backend"`
+}
+
+func (t *Transcription) UnmarshalJSON(data []byte) error {
+	// An absent section keeps the legacy default. A present but empty/null
+	// section is a configuration error, not permission to switch providers.
+	var wire struct {
+		Backend string `json:"backend"`
+	}
+	d := json.NewDecoder(strings.NewReader(string(data)))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&wire); err != nil {
+		return err
+	}
+	*t = Transcription{Backend: wire.Backend}
+	return t.Validate()
+}
+
+func (t Transcription) Validate() error {
+	switch t.Backend {
+	case BackendOpenAI, BackendDeepgram:
+		return nil
+	default:
+		return errors.New("transcription.backend must be openai or deepgram")
+	}
 }
 
 // Recap controls automatic jobs for newly captured workspace meetings.
@@ -129,7 +165,8 @@ func Read() (Settings, error) {
 	s := Settings{NotesRoot: filepath.Join(home, "Documents", "TrailMix"), Assistant: Assistant{
 		Command: []string{"opencode", "run", "--format", "json", "--agent", "trailmix-ask"},
 		Format:  "opencode-json", TimeoutSeconds: 180,
-	}, Terminal: Terminal{Command: DefaultTerminalCommand, Focus: "auto"}, Recap: Recap{Enabled: true, AutoName: true}}
+	}, Terminal: Terminal{Command: DefaultTerminalCommand, Focus: "auto"}, Recap: Recap{Enabled: true, AutoName: true},
+		Transcription: Transcription{Backend: BackendOpenAI}}
 	data, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return s, err
@@ -150,7 +187,7 @@ func Read() (Settings, error) {
 	if err := s.Terminal.Validate(); err != nil {
 		return s, err
 	}
-	return s, nil
+	return s, s.Transcription.Validate()
 }
 
 func Run(args []string) error {
@@ -169,7 +206,7 @@ func Run(args []string) error {
 		}{path, s}, true)
 	}
 	if len(args) != 3 || args[0] != "set" {
-		return errors.New("usage: trailmix config [show | set notes_root|template|microphone|assistant.command|assistant.format|assistant.timeout_seconds|terminal.command|terminal.focus|recap.enabled|recap.auto_name VALUE]; commands are JSON arrays")
+		return errors.New("usage: trailmix config [show | set notes_root|template|microphone|assistant.command|assistant.format|assistant.timeout_seconds|terminal.command|terminal.focus|recap.enabled|recap.auto_name|transcription.backend VALUE]; commands are JSON arrays")
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
@@ -205,6 +242,8 @@ func Run(args []string) error {
 		}
 	case "microphone":
 		s.Microphone = value
+	case "transcription.backend":
+		s.Transcription.Backend = value
 	case "assistant.command":
 		if err := json.Unmarshal([]byte(value), &s.Assistant.Command); err != nil {
 			return fmt.Errorf("assistant.command: %w", err)
@@ -238,6 +277,9 @@ func Run(args []string) error {
 		return err
 	}
 	if err := s.Terminal.Validate(); err != nil {
+		return err
+	}
+	if err := s.Transcription.Validate(); err != nil {
 		return err
 	}
 	return meeting.WriteJSON(path, s)
