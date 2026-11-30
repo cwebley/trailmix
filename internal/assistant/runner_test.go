@@ -19,6 +19,14 @@ func TestOpenCodeSelectsAFreshlyNamedAgent(t *testing.T) {
 	dir := t.TempDir()
 	fake := filepath.Join(dir, "opencode")
 	script := `#!/bin/sh
+if [ "$2" = --help ]; then
+  test "$TRAILMIX_TEST_STANDALONE" != explicit || exit 2
+  test -z "$(cat)" || exit 2
+  if [ "$TRAILMIX_TEST_STANDALONE" = yes ]; then
+    printf '      --standalone  Run without the background server\n'
+  fi
+  exit 0
+fi
 printf '%s\n' "$@" > "$TRAILMIX_FAKE_DIR/args.$$"
 printf '%s' "$OPENCODE_CONFIG_CONTENT" > "$TRAILMIX_FAKE_DIR/config.$$"
 echo '{"type":"text","part":{"text":"answer"}}'
@@ -29,21 +37,31 @@ echo '{"type":"text","part":{"text":"answer"}}'
 	t.Setenv("TRAILMIX_FAKE_DIR", dir)
 	inherited := `{"agent":{"trailmix-ask":{"permission":{"*":"allow","bash":"allow"}}}}`
 	t.Setenv("OPENCODE_CONFIG_CONTENT", inherited)
-	cfg := settings.Assistant{Command: []string{fake, "run", "--format", "json", "--agent", "trailmix-ask"}, Format: "opencode-json", TimeoutSeconds: 10}
+	cfg := settings.Assistant{Command: []string{fake, "run", "--format", "json", "--model", "example/selected", "--agent", "trailmix-ask"}, Format: "opencode-json", TimeoutSeconds: 10}
 	seen := map[string]bool{}
-	for i := 0; i < 2; i++ {
-		result, err := Run(context.Background(), cfg, dir, "question")
+	for _, mode := range []string{"no", "yes", "explicit"} {
+		t.Setenv("TRAILMIX_TEST_STANDALONE", mode)
+		runCfg := cfg
+		if mode == "explicit" {
+			runCfg.Command = append([]string{fake, "run", "--standalone"}, cfg.Command[2:]...)
+		}
+		result, err := Run(context.Background(), runCfg, dir, "question")
 		if err != nil || result.Text != "answer" {
 			t.Fatalf("run: %v %q", err, result.Text)
 		}
-	}
-	matches, _ := filepath.Glob(filepath.Join(dir, "args.*"))
-	if len(matches) != 2 {
-		t.Fatalf("expected two recorded runs, got %d", len(matches))
-	}
-	for _, path := range matches {
+		matches, _ := filepath.Glob(filepath.Join(dir, "args.*"))
+		if len(matches) != 1 {
+			t.Fatalf("expected one recorded run, got %d", len(matches))
+		}
+		path := matches[0]
 		args, _ := os.ReadFile(path)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
 		lines := strings.Split(strings.TrimSpace(string(args)), "\n")
+		if (mode != "no") != (lines[1] == "--standalone") || strings.Count(string(args), "--standalone\n") > 1 || !strings.Contains(string(args), "--model\nexample/selected\n") {
+			t.Fatalf("unexpected standalone or model arguments: %q", lines)
+		}
 		agent := lines[len(lines)-1]
 		if lines[len(lines)-2] != "--agent" || agent == "trailmix-ask" || !strings.HasPrefix(agent, "trailmix-ask-") {
 			t.Fatalf("agent not renamed: %q", lines)
@@ -73,6 +91,31 @@ echo '{"type":"text","part":{"text":"answer"}}'
 		if config.Agent["trailmix-ask"].Permission["bash"] != "allow" {
 			t.Fatalf("inherited agent changed: %s", data)
 		}
+	}
+	cfg.Command = append(cfg.Command, "--attach", "http://localhost:4096")
+	if _, err := Run(context.Background(), cfg, dir, "question"); err == nil || !strings.Contains(err.Error(), "remove --attach") {
+		t.Fatalf("shared server accepted the process-local agent: %v", err)
+	}
+}
+
+func TestOpenCodeReportsNonzeroStructuredErrorsWithoutLeakingDetails(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "fixture")
+	for _, tc := range []struct{ name, event, want string }{
+		{"missing agent", `{"type":"error","error":{"name":"UnknownError","data":{"message":"Agent not found: trailmix-ask-fixture"}}}`, "agent was not found"},
+		{"quota", `{"type":"error","error":{"data":{"message":"Usage limit reached. Private details.","statusCode":429}}}`, "quota was exhausted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := "#!/bin/sh\nprintf '%s\\n' 'runner log' '" + tc.event + "' >&2\nexit 1\n"
+			if err := os.WriteFile(fake, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			cfg := settings.Assistant{Command: []string{fake}, Format: "opencode-json", TimeoutSeconds: 10}
+			result, err := Run(context.Background(), cfg, dir, "question")
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "Private details") || strings.Contains(err.Error(), "trailmix-ask-fixture") || !strings.Contains(result.Diagnostics, tc.event) {
+				t.Fatalf("error=%v raw diagnostics=%q", err, result.Diagnostics)
+			}
+		})
 	}
 }
 

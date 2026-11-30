@@ -160,7 +160,19 @@ func TestRecapJobQueuedGeneratingReadyAndEnqueueDeduplicates(t *testing.T) {
 
 func TestRecapJobBoundsProviderAttemptsAndExplicitRetry(t *testing.T) {
 	p, note := recapTestFixture(t)
-	recapTestRunner(t, p, "", "exit 23", 3)
+	program := filepath.Join(p.home, "failing-assistant")
+	recapTestWrite(t, program, `#!/bin/sh
+printf '%s\n' '{"type":"error","error":{"data":{"message":"Agent not found: private-agent-name"}}}'
+exit 1
+`, 0700)
+	for _, args := range [][]string{
+		{"set", "assistant.command", `["` + program + `"]`},
+		{"set", "assistant.format", "opencode-json"},
+	} {
+		if err := settings.Run(args); err != nil {
+			t.Fatal(err)
+		}
+	}
 	queuedRecapTestJob(t, note)
 	if err := runRecapWorker(p, []string{"--meeting", note.ID}); err == nil {
 		t.Fatal("provider failure succeeded")
@@ -168,6 +180,10 @@ func TestRecapJobBoundsProviderAttemptsAndExplicitRetry(t *testing.T) {
 	job := mustRecapJob(t, note)
 	if job.State != "failed" || job.Attempts != recapMaxAttempts || !strings.Contains(job.Error, "--enqueue") || recapRequestCount(t, note) != recapMaxAttempts {
 		t.Fatalf("unbounded or unrecorded failure: %+v", job)
+	}
+	view, err := recapJobStatus(p, note.ID)
+	if err != nil || view.State != "failed" || !strings.Contains(view.Error, "agent was not found") || strings.Contains(view.Error, "private-agent-name") {
+		t.Fatalf("recap status lost the safe provider diagnosis: %+v %v", view, err)
 	}
 	if err := runRecapWorker(p, []string{"--meeting", note.ID}); err != nil {
 		t.Fatal(err)

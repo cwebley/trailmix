@@ -92,12 +92,15 @@ function M.render(id, snapshot, following, failure)
   end)
   for _, p in ipairs(passages) do
     finals[p.id] = true
-    result.passages[#result.passages + 1] = { id = p.id, row = #result.lines + 1, start = p.start_seconds, finish = p.end_seconds, text = p.text }
-    add("passage:" .. p.id, string.format("[%s–%s %s]", M.clock(p.start_seconds), M.clock(p.end_seconds), p.track), "Identifier")
-    add("text:" .. p.id, p.text ~= "" and p.text or "(empty final)")
-    add("gap:" .. p.id, "")
+    -- Textless finals still count as coverage, but have nothing to show or jump to.
+    if vim.trim(p.text) ~= "" then
+      result.passages[#result.passages + 1] = { id = p.id, row = #result.lines + 1, start = p.start_seconds, finish = p.end_seconds, text = p.text }
+      add("passage:" .. p.id, string.format("[%s–%s %s]", M.clock(p.start_seconds), M.clock(p.end_seconds), p.track), "Identifier")
+      add("text:" .. p.id, p.text)
+      add("gap:" .. p.id, "")
+    end
   end
-  if #passages == 0 then add("empty", "No finalized passages yet.", "Comment") end
+  if #result.passages == 0 then add("empty", "No finalized transcript text yet.", "Comment") end
   for _, name in ipairs({ "microphone", "system" }) do
     local track = state.tracks[name]
     if track.error and track.error ~= "" then add("error:" .. name, name .. " · " .. track.state .. ": " .. track.error, "WarningMsg") end

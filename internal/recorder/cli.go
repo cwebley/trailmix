@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -338,8 +339,16 @@ func transcriptCommand(p paths, args []string) error {
 	passages, state := snapshot.Passages, snapshot.Transcription
 	fmt.Printf("Transcription: %s (%s)\n", state.State, state.Model)
 	fmt.Print(captureSummary(snapshot.Capture))
+	shown := false
 	for _, passage := range passages {
+		if strings.TrimSpace(passage.Text) == "" {
+			continue
+		}
+		shown = true
 		fmt.Printf("[%.2f–%.2f %s] %s\n  %s\n", passage.Start, passage.End, passage.Track, passage.Text, passage.ID)
+	}
+	if !shown {
+		fmt.Println(noFinalizedTranscriptText)
 	}
 	for _, name := range []string{"microphone", "system"} {
 		t := state.Tracks[name]

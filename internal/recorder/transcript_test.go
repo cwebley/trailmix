@@ -26,6 +26,29 @@ func TestNewerSessionStatusDoesNotReplaceDurableUsage(t *testing.T) {
 	}
 }
 
+func TestTranscriptMarkdownOmitsTextlessFinals(t *testing.T) {
+	snapshot := transcriptSnapshot{
+		Passages: []transcription.Passage{
+			{Range: transcription.Range{ID: "system-no-text", Track: "system", Start: 15, End: 18}},
+			{Range: transcription.Range{ID: "mic-speech", Track: "microphone", Start: 16, End: 19}, Text: "Next steps."},
+		},
+		Transcription: transcription.Status{Tracks: map[string]transcription.TrackStatus{
+			"system": {Pending: []transcription.Range{{Start: 20, End: 22}}},
+		}},
+	}
+	out := transcriptMarkdown(snapshot)
+	if strings.Contains(out, "system-no-text") || strings.Contains(out, "00:15") || strings.Contains(out, noFinalizedTranscriptText) ||
+		!strings.Contains(out, "Next steps.") || !strings.Contains(out, "Incomplete system: 00:20–00:22") {
+		t.Fatalf("wrong Markdown transcript: %s", out)
+	}
+	snapshot.Passages = snapshot.Passages[:1]
+	out = transcriptMarkdown(snapshot)
+	if strings.Contains(out, "system-no-text") || !strings.Contains(out, noFinalizedTranscriptText) ||
+		!strings.Contains(out, "Incomplete system: 00:20–00:22") {
+		t.Fatalf("wrong all-empty Markdown transcript: %s", out)
+	}
+}
+
 func TestTranscriptCLISelectsAssociatedMeeting(t *testing.T) {
 	p := testPaths(t)
 	t.Setenv("TRAILMIX_HOME", p.home)
@@ -49,6 +72,7 @@ func TestTranscriptCLISelectsAssociatedMeeting(t *testing.T) {
 	write(filepath.Join(dir, "meeting.json"), `{"id":"`+id+`"}`)
 	write(filepath.Join(dir, "session.json"), `{"meeting_id":"`+id+`","state":"stopped","elapsed_seconds":120}`)
 	write(filepath.Join(dir, "transcription", "status.json"), `{"meeting_id":"`+id+`","state":"complete","model":"fixture","tracks":{"microphone":{"state":"complete"},"system":{"state":"complete"}}}`)
+	write(filepath.Join(dir, "transcription", "silent.passage.json"), `{"id":"system-no-text","meeting_id":"`+id+`","track":"system","start_seconds":15,"end_seconds":18,"text":""}`)
 	// File and provider-arrival order differ from capture order.
 	write(filepath.Join(dir, "transcription", "a.passage.json"), `{"id":"system-later","meeting_id":"`+id+`","track":"system","start_seconds":62,"end_seconds":65,"text":"Friday is tentative."}`)
 	write(filepath.Join(dir, "transcription", "z.passage.json"), `{"id":"microphone-first","meeting_id":"`+id+`","track":"microphone","start_seconds":58,"end_seconds":63,"text":"When is the review?"}`)
@@ -77,7 +101,9 @@ func TestTranscriptCLISelectsAssociatedMeeting(t *testing.T) {
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("invalid JSON: %v %s", err, out)
 	}
-	if got.MeetingID != id || got.Duration != 120 || got.Transcription.State != "complete" || len(got.Passages) != 2 || got.Passages[0].ID != "microphone-first" || got.Passages[1].Text != "Friday is tentative." {
+	if got.MeetingID != id || got.Duration != 120 || got.Transcription.State != "complete" ||
+		len(got.Passages) != 3 || got.Passages[0].ID != "system-no-text" || got.Passages[0].Text != "" ||
+		got.Passages[1].ID != "microphone-first" || got.Passages[2].Text != "Friday is tentative." {
 		t.Fatalf("wrong transcript: %s", out)
 	}
 	if nvim, err := exec.LookPath("nvim"); err == nil {
@@ -95,7 +121,8 @@ func TestTranscriptCLISelectsAssociatedMeeting(t *testing.T) {
 		t.Log("nvim unavailable; skipping editor/CLI integration")
 	}
 	// Explicit output and human-readable output remain usable offline.
-	if out, err := run("--output", dir); err != nil || !strings.Contains(string(out), "Friday is tentative.") {
+	if out, err := run("--output", dir); err != nil || !strings.Contains(string(out), "Friday is tentative.") ||
+		strings.Contains(string(out), "system-no-text") || strings.Contains(string(out), "[15.00–18.00 system]") {
 		t.Fatalf("text transcript: %v %s", err, out)
 	}
 	for _, args := range [][]string{
@@ -119,6 +146,12 @@ func TestTranscriptCLISelectsAssociatedMeeting(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Remove(filepath.Join(dir, "transcription", "z.passage.json")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("--output", dir); err != nil || !strings.Contains(string(out), noFinalizedTranscriptText) || strings.Contains(string(out), "system-no-text") {
+		t.Fatalf("all-empty text transcript: %v %s", err, out)
+	}
+	if err := os.Remove(filepath.Join(dir, "transcription", "silent.passage.json")); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := run("--meeting", id, "--json"); err != nil || !strings.Contains(string(out), `"passages":[]`) {

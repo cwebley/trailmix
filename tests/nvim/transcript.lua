@@ -51,7 +51,8 @@ local function line_of(buffer, needle)
 end
 
 local ok, err = xpcall(function()
-  response()
+  local silent = { id = "system-no-text", meeting_id = id, track = "system", start_seconds = 15, end_seconds = 18, text = "" }
+  response({ silent })
   vim.api.nvim_buf_set_lines(0, 0, -1, false, { marker, "@01:03", "- review uncertain" })
   vim.api.nvim_win_set_cursor(0, { 3, 2 })
   local note, note_window = vim.api.nvim_get_current_buf(), vim.api.nvim_get_current_win()
@@ -63,7 +64,14 @@ local ok, err = xpcall(function()
   local transcript_window = windows[1] == note_window and windows[2] or windows[1]
   local transcript = vim.api.nvim_win_get_buf(transcript_window)
   assert(vim.api.nvim_win_get_position(transcript_window)[2] > vim.api.nvim_win_get_position(note_window)[2], "split is not on the right")
+  wait_for(function() return text(transcript):find("No finalized transcript text yet.", 1, true) end)
+  assert(not text(transcript):find("[00:15–00:18 system]", 1, true), "textless final rendered a heading")
+  response({
+    silent,
+    { id = "system-later", meeting_id = id, track = "system", start_seconds = 62, end_seconds = 65, text = "Friday is tentative." },
+  })
   wait_for(function() return text(transcript):find("Friday is tentative.", 1, true) end)
+  assert(not text(transcript):find("[00:15–00:18 system]", 1, true), "textless final rendered beside speech")
   assert(vim.bo[transcript].readonly and not vim.bo[transcript].modifiable and vim.bo[transcript].buftype == "nofile", "transcript is editable")
   assert(text(note) == original and vim.deep_equal(vim.api.nvim_win_get_cursor(note_window), { 3, 2 }), "note changed")
   vim.cmd("TrailMixTranscript")
