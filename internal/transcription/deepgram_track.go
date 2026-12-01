@@ -346,13 +346,17 @@ func (t *deepgramTrack) result(epoch *deepgramEpoch, event deepgramResult) error
 	}
 	end := event.Start + event.Duration
 	limit := (epoch.submitted - epoch.base) / 2
+	submittedEnd := float64(limit) / deepgramSampleRate
 	// Permit one ULP for Start+Duration, then round each endpoint to a
 	// sample. Never clip a result to make it fit the submitted watermark.
-	if !(event.Start >= 0 && event.Duration >= 0 && end <= math.Nextafter(float64(limit)/deepgramSampleRate, math.Inf(1))) {
+	if !(event.Start >= 0 && event.Duration >= 0 && end <= math.Nextafter(submittedEnd, math.Inf(1))) {
 		if !event.Final {
 			return nil // A bad preview cannot claim coverage or end the stream.
 		}
-		return errors.New("Deepgram final is outside locally submitted audio")
+		// Keep the fractional overrun: rounding it down to zero would hide
+		// the difference between a sub-sample mismatch and no mismatch.
+		return fmt.Errorf("Deepgram final is outside locally submitted audio (start_s=%.9f, duration_s=%.9f, end_s=%.9f, submitted_samples=%d, overrun_samples=%.6g, queued_ahead_samples=%d)",
+			event.Start, event.Duration, end, limit, (end-submittedEnd)*deepgramSampleRate, (t.nextOffset-epoch.submitted)/2)
 	}
 	a, b := int64(math.Round(event.Start*deepgramSampleRate)), int64(math.Round(end*deepgramSampleRate))
 	if b > limit || (a == b && (event.Duration != 0 || event.Text != "")) {

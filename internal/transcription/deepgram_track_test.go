@@ -47,8 +47,22 @@ func TestDeepgramTrackRequiresSubmittedSamplesAndExplicitFinals(t *testing.T) {
 	}
 	status := func() TrackStatus { return r.Snapshot().Tracks["microphone"] }
 	future := deepgramResult{Start: .025, Duration: .026, Final: true, Text: "queued, not written", HasText: true}
-	if err := d.result(epoch, future); err == nil || status().Finals != 0 {
+	err := d.result(epoch, future)
+	if err == nil || status().Finals != 0 {
 		t.Fatalf("accepted final beyond submitted watermark: %v, %+v", err, status())
+	}
+	for _, field := range []string{"start_s=0.025000000", "duration_s=0.026000000", "end_s=0.051000000", "submitted_samples=1200", "overrun_samples=24", "queued_ahead_samples=1200"} {
+		if !strings.Contains(err.Error(), field) {
+			t.Errorf("missing %s in timing diagnostic: %v", field, err)
+		}
+	}
+	if strings.Contains(err.Error(), future.Text) {
+		t.Fatalf("timing diagnostic exposed transcript text: %v", err)
+	}
+	subSample := future
+	subSample.Duration = .025001
+	if err := d.result(epoch, subSample); err == nil || !strings.Contains(err.Error(), "overrun_samples=0.024,") {
+		t.Fatalf("lost sub-sample overrun: %v", err)
 	}
 	apply(deepgramResult{Start: .025, Duration: .025, Text: "first preview", HasText: true})
 	apply(deepgramResult{Start: .025, Duration: .025, Text: "replacement", HasText: true})

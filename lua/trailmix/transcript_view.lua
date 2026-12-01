@@ -57,6 +57,41 @@ function M.validate(snapshot, id)
   end
 end
 
+local tracks = { "microphone", "system" }
+
+local function incomplete_by_track(snapshot)
+  -- Textless finals still count as coverage. A snapshot can contain a final
+  -- and its pending entry if it was read while the latter was being retired.
+  local finals, incomplete = {}, {}
+  for _, passage in ipairs(snapshot.passages) do finals[passage.id] = true end
+  for _, name in ipairs(tracks) do
+    local gaps = {}
+    for _, gap in ipairs(snapshot.transcription.tracks[name].incomplete_ranges or {}) do
+      if not finals[gap.id] then gaps[#gaps + 1] = gap end
+    end
+    incomplete[name] = gaps
+  end
+  return incomplete
+end
+
+function M.details(snapshot)
+  local lines = { "Transcription health · " .. snapshot.transcription.state, "q or Esc: close · Snapshot at open", "" }
+  local incomplete = incomplete_by_track(snapshot)
+  for _, name in ipairs(tracks) do
+    local track, gaps = snapshot.transcription.tracks[name], incomplete[name]
+    lines[#lines + 1] = name .. " · " .. track.state
+    if track.error and track.error ~= "" then
+      vim.list_extend(lines, vim.split(track.error, "\n", { plain = true }))
+    end
+    if #gaps == 0 then lines[#lines + 1] = "No incomplete ranges reported." end
+    for _, gap in ipairs(gaps) do
+      lines[#lines + 1] = string.format("[incomplete %s–%s %s]", M.clock(gap.start_seconds), M.clock(gap.end_seconds), name)
+    end
+    lines[#lines + 1] = ""
+  end
+  return lines
+end
+
 function M.render(id, snapshot, following, failure)
   local result = { lines = {}, keys = {}, highlights = {}, passages = {} }
   local function add(key, text, highlight)
@@ -69,7 +104,7 @@ function M.render(id, snapshot, following, failure)
   local state = snapshot and snapshot.transcription
   add("title", "Transcript · " .. (state and state.state or (failure and "unavailable" or "loading")) .. " · " .. (following and "following latest" or "paused"), "Title")
   add("meeting", "Meeting " .. id, "Comment")
-  add("help", "G: follow latest   q: close   /: search", "Comment")
+  add("help", "G: follow latest   d: transcription health   q: close   /: search", "Comment")
   if snapshot and snapshot.capture then
     local capture = snapshot.capture
     local unhealthy = capture.state == "failed" or capture.state == "interrupted"
@@ -87,37 +122,44 @@ function M.render(id, snapshot, following, failure)
     end
   end
   if failure then add("failure", "Refresh failed: " .. failure .. (snapshot and " · showing last snapshot" or ""), "WarningMsg") end
+  if snapshot then
+    local incomplete = incomplete_by_track(snapshot)
+    for _, name in ipairs(tracks) do
+      local track, count = state.tracks[name], #incomplete[name]
+      if track.state == "degraded" or (track.error and track.error ~= "") or count > 0 then
+        local summary = name .. " · " .. track.state
+        if count > 0 then summary = summary .. string.format(" · %d incomplete %s", count, count == 1 and "range" or "ranges") end
+        add("track-health:" .. name, summary, "WarningMsg")
+      end
+    end
+  end
   add("header-gap", "")
   if not snapshot then return result end
-  local finals = {}
   local passages = vim.list_extend({}, snapshot.passages)
   table.sort(passages, function(a, b)
     if a.start_seconds == b.start_seconds then return a.id < b.id end
     return a.start_seconds < b.start_seconds
   end)
   for _, p in ipairs(passages) do
-    finals[p.id] = true
-    -- Textless finals still count as coverage, but have nothing to show or jump to.
+    -- Textless finals have nothing to show or jump to.
     if vim.trim(p.text) ~= "" then
       result.passages[#result.passages + 1] = { id = p.id, row = #result.lines + 1, start = p.start_seconds, finish = p.end_seconds, text = p.text, track = p.track }
       add("passage:" .. p.id, string.format("[%s–%s %s]", M.clock(p.start_seconds), M.clock(p.end_seconds), p.track), "Identifier")
       add("text:" .. p.id, p.text)
+      result.latest = #result.lines
       add("gap:" .. p.id, "")
     end
   end
   if #result.passages == 0 then add("empty", "No finalized transcript text yet.", "Comment") end
-  for _, name in ipairs({ "microphone", "system" }) do
-    local track = state.tracks[name]
-    if track.error and track.error ~= "" then add("error:" .. name, name .. " · " .. track.state .. ": " .. track.error, "WarningMsg") end
-    for _, gap in ipairs(track.incomplete_ranges or {}) do
-      if not finals[gap.id] then
-        add("incomplete:" .. gap.id, string.format("[incomplete %s–%s %s]", M.clock(gap.start_seconds), M.clock(gap.end_seconds), name), "WarningMsg")
+  for _, name in ipairs(tracks) do
+    local provisional = state.tracks[name].provisional or {}
+    for _, key in ipairs(vim.fn.sort(vim.tbl_keys(provisional))) do
+      if vim.trim(provisional[key]) ~= "" then
+        add("provisional-heading:" .. name .. key, name .. " · Transcribing…", "Comment")
+        add("provisional:" .. name .. key, provisional[key], "Comment")
+        result.latest = #result.lines
+        add("provisional-gap:" .. name .. key, "")
       end
-    end
-    for _, key in ipairs(vim.fn.sort(vim.tbl_keys(track.provisional or {}))) do
-      add("provisional-heading:" .. name .. key, name .. " · Transcribing…", "Comment")
-      add("provisional:" .. name .. key, track.provisional[key], "Comment")
-      add("provisional-gap:" .. name .. key, "")
     end
   end
   return result

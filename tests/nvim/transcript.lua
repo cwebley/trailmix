@@ -85,9 +85,13 @@ local ok, err = xpcall(function()
   assert(text(transcript):find("Capture: failed · transcription: complete", 1, true) and text(transcript):find("Last observed audio: 01:04", 1, true), "capture and transcription health were conflated")
   assert(vim.api.nvim_get_current_win() == note_window and text(note) == original, "health refresh changed note or focus")
 
+  local gaps = {}
+  for i = 1, 250 do
+    gaps[i] = { id = "gap-" .. i, start_seconds = 90 + i / 10, end_seconds = 90 + (i + 0.5) / 10 }
+  end
   local live = { meeting_id = id, state = "streaming", tracks = {
     microphone = { state = "streaming", provisional = { item = "Maybe Thursday…" } },
-    system = { state = "degraded", error = "fixture disconnect", incomplete_ranges = { { id = "gap", start_seconds = 90, end_seconds = 95 } } },
+    system = { state = "degraded", error = "fixture disconnect", incomplete_ranges = gaps },
   } }
   local passages = {}
   for i = 1, 25 do
@@ -96,12 +100,23 @@ local ok, err = xpcall(function()
   response(passages, { transcription = live })
   wait_for(function() return text(transcript):find("Maybe Thursday…", 1, true) end, "live polling did not refresh")
   assert(text(transcript):find("Transcribing…", 1, true), "provisional text is not distinguished")
-  assert(text(transcript):find("fixture disconnect", 1, true) and text(transcript):find("incomplete", 1, true), "missing degraded status")
+  assert(line_of(transcript, "system · degraded · 250 incomplete ranges") < line_of(transcript, "Final statement 1"), "warning did not appear before speech")
+  assert(not text(transcript):find("[incomplete ", 1, true) and not text(transcript):find("fixture disconnect", 1, true), "raw diagnostics cluttered the transcript")
   assert(vim.api.nvim_get_current_win() == note_window, "refresh stole focus")
   vim.api.nvim_set_current_win(transcript_window)
   vim.api.nvim_feedkeys("G", "xt", false)
   wait_for(function() return text(transcript):find("following latest", 1, true) end)
-  assert(vim.api.nvim_win_get_cursor(transcript_window)[1] == vim.api.nvim_buf_line_count(transcript))
+  assert(vim.api.nvim_get_current_line() == "Maybe Thursday…", "follow did not land on the preview")
+  local tail = vim.fn.winsaveview()
+  vim.api.nvim_feedkeys("d", "xt", false)
+  local health = vim.api.nvim_get_current_buf()
+  assert(health ~= transcript and not vim.bo[health].modifiable, "health did not open separately")
+  local _, count = text(health):gsub("%[incomplete ", "")
+  assert(count == #gaps and text(health):find("fixture disconnect", 1, true), "health lost exact diagnostics")
+  vim.api.nvim_feedkeys("q", "xt", false)
+  assert(not vim.api.nvim_buf_is_valid(health) and vim.api.nvim_get_current_win() == transcript_window, "closing health did not return to the transcript")
+  assert(vim.deep_equal(vim.fn.winsaveview(), tail), "health displaced the transcript")
+  assert(vim.b[transcript].trailmix_follow, "opening health paused following")
   -- Scrolling back pauses following. An earlier final must not move the reader
   -- off the passage under the cursor or off the top of the visible viewport.
   vim.api.nvim_win_set_cursor(transcript_window, { line_of(transcript, "Final statement 12"), 0 })
@@ -326,12 +341,18 @@ local ok, err = xpcall(function()
   vim.api.nvim_feedkeys("G", "xt", false)
   vim.api.nvim_set_current_win(note_window)
   wait_for(function() return text(transcript):find("following latest", 1, true) end, "live transcript did not resume following")
-  assert(vim.api.nvim_win_get_cursor(transcript_window)[1] == vim.api.nvim_buf_line_count(transcript))
+  assert(vim.api.nvim_win_get_cursor(transcript_window)[1] == line_of(transcript, "Final statement 25"), "follow did not land on the latest final with no preview")
   passages[#passages + 1] = { id = "newest", meeting_id = id, track = "system", start_seconds = 100, end_seconds = 110, text = "Newest speech" }
   response(passages, { transcription = live })
   wait_for(function() return text(transcript):find("Newest speech", 1, true) end)
-  assert(vim.api.nvim_win_get_cursor(transcript_window)[1] == vim.api.nvim_buf_line_count(transcript), "follow did not advance")
+  assert(vim.api.nvim_win_get_cursor(transcript_window)[1] == line_of(transcript, "Newest speech"), "follow did not advance to the new final")
   assert(vim.api.nvim_get_current_win() == note_window, "live following stole notes focus")
+  vim.api.nvim_set_current_win(transcript_window)
+  vim.api.nvim_feedkeys("5G", "xt", false)
+  assert(vim.fn.line(".") == 5 and not vim.b[transcript].trailmix_follow, "counted G resumed following")
+  vim.api.nvim_feedkeys("G", "xt", false)
+  assert(vim.api.nvim_get_current_line() == "Newest speech", "G did not resume following")
+  vim.api.nvim_set_current_win(note_window)
   vim.env.TRAILMIX_TEST_DELAY = "5"
   assert(vim.wait(6500, function() return text(transcript):find("request timed out", 1, true) end, 20), "hung CLI request was not bounded")
   assert(text(transcript):find("Newest speech", 1, true), "timeout discarded previous evidence")

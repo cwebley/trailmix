@@ -210,10 +210,10 @@ Within the same editor tab, closing and reopening transcript or answer views res
 
 In normal mode, `<leader>mT` toggles the current meeting's transcript open or closed, from the note, answer view, or transcript itself. The `T` is uppercase; `<leader>mt` still inserts a timestamp. If answers are visible, the transcript opens above them in the right column. Closing either view lets the other fill that column. `:TrailMixTranscriptToggle` does the same without a mapping. Set `transcript_mapping` in the plugin's `opts` to change or disable the binding.
 
-The split shows finalized passages in capture order, with source labels and time ranges. Partial provider text appears in a dimmed `Transcribing…` section. Incomplete ranges and transcription errors remain visible. Refresh failures preserve the previous transcript and display a warning rather than replacing it with an empty result.
+The split shows finalized passages in capture order, with source labels and time ranges. Partial provider text appears in a dimmed `Transcribing…` section. The header summarizes transcription problems by track. Press `d` or run `:TrailMixTranscriptHealth` in the split to see errors and individual incomplete ranges from the latest loaded snapshot. Press `q` or Escape to close the details. Refresh failures preserve the previous transcript and display a warning rather than replacing it with an empty result.
 
 - Use normal Neovim window navigation, `/`, `n`, `N`, selection, and yank.
-- A newly opened streaming transcript follows the latest text. Moving the cursor, scrolling back, searching, or selecting pauses following. Press `G` in the transcript to resume; a counted motion such as `10G` stays paused.
+- A newly opened streaming transcript follows the latest preview, or the last finalized text if there is no preview. Moving the cursor, scrolling back, searching, or selecting pauses following. Press `G` in the transcript to resume; a counted motion such as `10G` stays paused.
 - Refreshes preserve the passage under the cursor and the viewport when earlier finals arrive late. Rendering waits until a search or visual selection finishes.
 - `q` closes the transcript window. Closing the last view stops its polling. Moving it to another tab or splitting its window is supported.
 
@@ -478,6 +478,8 @@ Both backends send microphone and system audio over separate encrypted streams. 
 For GPT Live, the local energy detector closes a turn after 600 ms below RMS 0.008, or after 15 seconds of uninterrupted audio. Capture gaps also close turns. Audio is sent while the turn is open. Entirely below-threshold turns are cleared rather than turned into evidence. This is a simple detector to evaluate on the real headset and call audio; quiet speech can be missed. A trailing speech turn shorter than 100 ms gets provider-only zero padding. Its evidence range excludes that padding.
 
 `transcript` prints finalized text in capture order, followed by incomplete ranges and provisional text. Textless finals count toward coverage and remain in `transcript --json`, but do not appear in the editor, plain-text output, or Markdown export. Run it again to refresh. `status` includes per-track transcription health, incomplete ranges, submitted duration, estimated cost, and final counts. Source labels are `microphone` and `system`, not speaker names. Passage ranges identify submitted audio, not individual word timestamps.
+
+If Deepgram returns a final beyond the submitted audio, the track error includes its stream-relative start, duration, and end, the number of samples submitted, the fractional overrun, and the samples already queued ahead. The counts use the 24 kHz PCM stream. This diagnostic contains no transcript text. Find it in `trailmix status --json` or the transcript panel's `d` view.
 
 On stop, the helper drains its resamplers and closes the local files. Go then allows up to 12 seconds for remaining network work. A stopped recording can have degraded transcription; check both states. Missing credentials, rejected sessions, disconnects, and finalization timeouts retain local audio. Neither backend automatically retries after an unexpected network failure. GPT Live can roll over a planned session at the provider's expiry timestamp or after a conservative 55-minute lifetime, preserving the meeting clock.
 

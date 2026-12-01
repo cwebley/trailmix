@@ -228,8 +228,8 @@ local function render(view)
   end
   view.passages = result.passages
   require("trailmix.panel").track_rows(view.buffer, view.keys)
-  if view.follow then
-    vim.api.nvim_win_call(view.window, function() vim.cmd("normal! G") end)
+  if view.follow and result.latest then
+    vim.api.nvim_win_set_cursor(view.window, { result.latest, 0 })
   end
   if view.snapshot then require("trailmix.panel").restore(view.window, view.follow) end
   vim.b[view.buffer].trailmix_follow = view.follow
@@ -292,6 +292,26 @@ local function request_navigation(view, target)
   view.navigation = target
   render(view)
   refresh(view)
+end
+
+local function show_health(view)
+  if not view.snapshot then notify("transcription health is unavailable until a snapshot loads"); return end
+  local lines = display.details(view.snapshot)
+  local width = math.max(1, math.min(vim.o.columns - 4, 76))
+  local height = math.max(1, math.min(vim.o.lines - 4, #lines))
+  local buffer = vim.api.nvim_create_buf(false, true)
+  vim.bo[buffer].bufhidden = "wipe"
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
+  vim.bo[buffer].modified = false
+  vim.bo[buffer].modifiable = false
+  vim.api.nvim_open_win(buffer, true, {
+    relative = "editor", row = math.floor((vim.o.lines - height - 2) / 2), col = math.floor((vim.o.columns - width - 2) / 2),
+    width = width, height = height, border = "single", style = "minimal",
+  })
+  vim.wo.wrap = true
+  for _, key in ipairs({ "q", "<Esc>" }) do
+    vim.keymap.set("n", key, "<cmd>close<cr>", { buffer = buffer, desc = "Close transcription health" })
+  end
 end
 
 local function open(id, opts, target, origin)
@@ -361,11 +381,13 @@ local function open(id, opts, target, origin)
   end })
   vim.keymap.set("n", "G", function()
     view.window = vim.api.nvim_get_current_win()
-    view.follow = vim.v.count == 0
-    vim.cmd("normal! " .. (vim.v.count > 0 and tostring(vim.v.count) or "") .. "G")
+    view.follow, view.navigation = vim.v.count == 0, nil
+    if not view.follow then vim.cmd("normal! " .. vim.v.count .. "G") end
     remember_positions(view)
     render(view)
   end, { buffer = buffer, desc = "Follow latest transcript" })
+  vim.api.nvim_buf_create_user_command(buffer, "TrailMixTranscriptHealth", function() show_health(view) end, {})
+  vim.keymap.set("n", "d", "<cmd>TrailMixTranscriptHealth<cr>", { buffer = buffer, desc = "Show transcription health" })
   require("trailmix.panel").keys(buffer)
   if opts.mapping then
     vim.keymap.set("x", opts.mapping, function() M.stamp(selection()) end, { buffer = buffer, desc = "Quote selection into TrailMix note" })
