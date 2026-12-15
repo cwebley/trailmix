@@ -15,7 +15,7 @@ Stop the intended recording even when an editor hangs.
 
 ## Proposed delivery
 
-Fix writer-side control and contention first. Test observer state using fake time and a fake socket, then launcher selection. Validate a dummy external launcher only under separate approval.
+Follow the [Release 2 implementation queue](../implementation/README.md#release-2), PRs 009 through 016. Fix writer-side control and contention first. Test observer state using fake time and a fake socket, then launcher selection. Validate a dummy external launcher only under separate approval.
 
 ## Acceptance and rollback
 
