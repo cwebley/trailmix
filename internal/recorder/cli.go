@@ -32,6 +32,8 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix record [--mic ID] [--output DIR] [--transcribe [--backend openai|deepgram]] [--max-duration 3h]  Low-level background capture
   trailmix toggle                       Start a meeting, or stop active capture
   trailmix open                         Open active or most recent meeting notes
+  trailmix meetings list [--since 7d] [--json]  List saved metadata (local calendar days)
+  trailmix meetings show ID [--json]    Inspect saved metadata by full meeting ID
   trailmix title --meeting ID TITLE      Rename a stopped meeting's note and sidecars
   trailmix title --meeting ID --pending  Retry a saved automatic title without generating
   trailmix config [show | set KEY VALUE] Configure notes, microphone, recap, and transcription.backend
@@ -66,6 +68,21 @@ func Run(args []string) error {
 	}
 	if args[0] == "config" {
 		return configCommand(args[1:])
+	}
+	if args[0] == "meetings" {
+		home := os.Getenv("TRAILMIX_HOME")
+		if home == "" {
+			base, err := os.UserConfigDir()
+			if err != nil {
+				return errors.New("history_unavailable")
+			}
+			home = filepath.Join(base, "TrailMix")
+		}
+		home, err := filepath.Abs(home)
+		if err != nil {
+			return errors.New("history_unavailable")
+		}
+		return meetingsCommand(home, args[1:])
 	}
 	p, err := config()
 	if err != nil {

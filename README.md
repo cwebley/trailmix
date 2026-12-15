@@ -94,6 +94,22 @@ Notes default to `~/Documents/TrailMix/YYYY-MM-DD/HH-MM-SS.md` in local time. Co
 
 TrailMix prefers the invoking tmux client's best available identity, captured before recorder startup, then the most recently active eligible attached client. When several clients share a pane, tmux cannot identify the invoking client from `TMUX_PANE` alone. A tmux binding can supply `TRAILMIX_TMUX_CLIENT` using `#{client_name}` to make that choice explicit. From an external hotkey, leave it unset. With no attached client, TrailMix runs the terminal command and waits for a client to attach. This slice uses the invoking tmux server or the default server from an external hotkey.
 
+### Find a saved meeting
+
+```sh
+trailmix meetings list
+trailmix meetings list --since 7d --json
+trailmix meetings show aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --json
+```
+
+Replace the example ID with the full 32-character hex ID from the list. Titles can repeat. Omit `--json` for text. The list uses saved meeting dates, newest first, then ID. `--since 7d` includes today and the previous six local calendar dates. Undated entries appear last with an issue.
+
+Both commands read local metadata only. They don't open notes, check editors, contact providers, take locks or repair history. They list meeting associations, not capture-only recordings. A present note hasn't had its marker checked. A recap `candidate` means a file exists, not that it can be restored.
+
+Capture and transcription describe saved state, not live activity. Capture can fail even when transcription of the saved audio completed. A published retry takes precedence over the original status. An association without a recording path has an unknown recording history.
+
+Check `partial` and `issues` even on exit 0. A damaged entry need not hide the rest of the list. If the selected association is missing, invalid, ambiguous or changed during inspection, `show` exits 1 with a code on stderr and no stdout. For `state_changed`, read again before using the result.
+
 ### Naming a meeting
 
 Notes start with second-resolution filenames, such as `10-31-00.md`. By default, the first successful recap selects a short descriptive title for an unnamed note that still has its exact built-in heading and timestamp-only filename. Custom headings, manually assigned names, and custom filenames are preserved. Later recaps do not change the selected name, even if the first rename is still pending. A named note uses the start hour and minute plus a descriptive slug, such as `10-31-engineering-product-standup.md`.
@@ -517,6 +533,7 @@ The Neovim companion drives the CLI, and scripts can do the same. Commands with 
 | --- | --- |
 | `status`, `stop`, `record` | Recording status |
 | `start`, `toggle`, `open` | Recording status, or the meeting association when nothing is recording |
+| `meetings list [--since 7d] --json`, `meetings show ID --json` | Saved metadata under `meetings` or `meeting`, with `partial` and `issues` |
 | `title --meeting ID TITLE` | Updated meeting association |
 | `transcript --json` | Finalized passages with transcription and capture health (plain text without `--json`) |
 | `retry` | Final transcription state; the helper's repair progress goes to stderr |

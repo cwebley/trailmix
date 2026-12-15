@@ -1,6 +1,6 @@
 # PR 001: Read-only meeting catalog
 
-Status: proposed for review. No application changes yet.
+Status: implemented locally. See the closeout below.
 
 ## Objective
 
@@ -147,3 +147,9 @@ Use `not_recorded` only with explicit preparation evidence, `unknown` for an unb
 Start with table tests for projection, then fixture-tree discovery, then dispatch and subprocess goldens following `TestJSONCommandsCarryTheSchemaVersion`. Use the [isolation gates](../16-testing-and-qualification.md). Put sentinel content in forbidden files. Trap opens of note bodies and credentials, writes, external commands, socket and network calls. Compare trees before and after, including an absent home. Force a replacement between reads with a barrier. Check both stdout and stderr.
 
 Done when the fixtures and negative checks pass, existing output stays compatible and help, README and an operation example describe only the shipped metadata reads. No migration. Removing the command must leave every association usable by the previous binary.
+
+## Local closeout
+
+Implemented metadata-only `meetings list [--since 7d] [--json]` and `meetings show ID [--json]`. The CLI contract test runs the synthetic operation examples. Discovery checks exact association claims, rechecks the selected file, and reports saved capture and transcription separately. It checks the replacement envelope, not passage accuracy or recap ownership.
+
+Isolated checks passed: race-enabled catalog, JSON command, note creation and selected capture health tests, meeting and cliout package tests, `go vet ./...`, `go mod verify` and `git diff --check`. The macOS subprocess test restricts network, forks, fixture writes and sensitive reads. No full suite, live integrations, private history or desktop trials. No migration or new writer. Roll back by using the previous binary. PR 002 owns coverage assessment and needs a separate start request.
