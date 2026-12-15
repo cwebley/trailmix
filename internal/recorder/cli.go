@@ -28,6 +28,8 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix auth deepgram [status | logout]  Manage the saved Deepgram API key
   trailmix devices                      List microphone IDs
   trailmix doctor [--json]              Check the installation, permissions, and settings
+  trailmix quick                        Record an untitled meeting without opening an editor
+                                        Hosted transcription and automatic recap may incur charges
   trailmix start [--meeting ID] [--backend openai|deepgram]  Record a new or prepared meeting
                                         Hosted transcription and automatic recap may incur charges
   trailmix record [--mic ID] [--output DIR] [--transcribe [--backend openai|deepgram]] [--max-duration 3h]  Low-level background capture
@@ -59,7 +61,7 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
 
 For record, --output must be a new directory. The default is under TrailMix's recordings directory.
 The first recording may ask for Microphone and Screen & System Audio Recording access.
-Transcribed recordings use transcription.backend (OpenAI if unset). Use --backend to override it for one recording.
+Transcribed recordings use transcription.backend (OpenAI if unset). Use --backend with start or record --transcribe to override it for one recording.
 Credentials use $XDG_CONFIG_HOME/trailmix or ~/.config/trailmix on macOS and Linux.
 `
 
@@ -120,6 +122,11 @@ func Run(args []string) error {
 		return doctor(p, args[1:])
 	case "ask", "answers":
 		return runAnswers(p, args[0], args[1:])
+	case "quick":
+		if len(args) != 1 {
+			return errors.New("usage: trailmix quick")
+		}
+		return quick(p)
 	case "start":
 		flags := flag.NewFlagSet("start", flag.ContinueOnError)
 		flags.Func("meeting", "full prepared meeting ID", func(id string) error {

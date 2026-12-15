@@ -78,9 +78,10 @@ Once a hosted test is separately approved, use a short, non-sensitive clip: `tra
 
 ## Meeting workspace
 
-Requires tmux and Neovim 0.11+. When no tmux client is attached, TrailMix opens a terminal with the configured `terminal.command`, which defaults to Terminal.app. TrailMix checks PATH, `/opt/homebrew/bin`, and `/usr/local/bin` for executables. Use an absolute TrailMix executable path in external hotkeys.
+Opening a note requires tmux and Neovim 0.11+. When no tmux client is attached, TrailMix opens a terminal with the configured `terminal.command`, which defaults to Terminal.app. TrailMix checks PATH, `/opt/homebrew/bin`, and `/usr/local/bin` for executables. Use an absolute TrailMix executable path in external hotkeys.
 
 ```sh
+trailmix quick    # New note and hosted transcription, no editor
 trailmix start    # New note, hosted transcription, tmux + Neovim, terminal focus
 trailmix open     # Return to the active or latest meeting note; never capture
 trailmix status   # Capture state, actual microphone, transcription health
@@ -93,6 +94,14 @@ While recording, TrailMix prevents idle display sleep and idle system sleep so S
 Notes default to `~/Documents/TrailMix/YYYY-MM-DD/HH-MM-SS.md` in local time. Collisions get a numeric suffix. Each daily `trailmix-YYYY-MM-DD` tmux session has one window per meeting, starting in the daily notes directory. Original dates and paths survive midnight and recorder restart. `open` recreates closed targets and restores the note if its Neovim window switched to another buffer, preserving unsaved text there.
 
 TrailMix prefers the invoking tmux client's best available identity, captured before recorder startup, then the most recently active eligible attached client. When several clients share a pane, tmux cannot identify the invoking client from `TMUX_PANE` alone. A tmux binding can supply `TRAILMIX_TMUX_CLIENT` using `#{client_name}` to make that choice explicit. From an external hotkey, leave it unset. With no attached client, TrailMix runs the terminal command and waits for a client to attach. This slice uses the invoking tmux server or the default server from an external hotkey.
+
+### Record without opening an editor
+
+Use `trailmix quick` for an unscheduled call. It creates an untitled Markdown note and records both tracks without checking for a workspace or opening the note. It never selects a scheduled meeting. You still need valid settings, a writable notes directory and any configured template and microphone. If a recording is already active, even a note-free one, `quick` reports `recording_conflict` without creating a note or stopping capture.
+
+For scripts and agents, get approval for recording, local writes and possible charges first. Audio goes to the configured transcription provider. Automatic recap, if enabled, can send notes and transcript text to the configured assistant after stop. Use `trailmix record` without `--transcribe` for capture alone.
+
+Only `recording` confirms capture. After a timeout or launch error, run `trailmix status` and compare the meeting ID before using `open` or `stop`. Don't retry blindly or use `toggle`. Check `trailmix meetings list` for a retained note. A failed launch can leave the recording relationship unknown. A new `quick` while idle creates another meeting.
 
 ### Prepare a meeting without recording
 
@@ -497,7 +506,7 @@ trailmix start                  # Uses the saved default
 trailmix start --backend openai # Override for one new meeting
 ```
 
-`trailmix config show` shows the default. Setting it checks for a saved key without calling the provider. `start`, `toggle` when starting a meeting, and `record --transcribe` use the default. `start --backend` and `record --transcribe --backend` override it for a new recording only. Existing settings keep OpenAI unless you change them. Logout leaves the selection intact; missing credentials degrade transcription while audio capture continues. There is no automatic fallback and the default does not change older recordings.
+`trailmix config show` shows the default. Setting it checks for a saved key without calling the provider. `quick`, `start`, `toggle` when starting a meeting, and `record --transcribe` use the default. `start --backend` and `record --transcribe --backend` override it for a new recording only. Existing settings keep OpenAI unless you change them. Logout leaves the selection intact; missing credentials degrade transcription while audio capture continues. There is no automatic fallback and the default does not change older recordings.
 
 For OpenAI, save or check the key with:
 
@@ -568,7 +577,7 @@ The Neovim companion drives the CLI, and scripts can do the same. Commands with 
 
 | Command | Stdout |
 | --- | --- |
-| `status`, `stop`, `record` | Recording status |
+| `status`, `stop`, `record`, `quick` | Recording status |
 | `start`, `toggle`, `open` | Recording status, or the meeting association when nothing is recording |
 | `meetings list [--since 7d] --json`, `meetings show ID --json` | Saved metadata under `meetings` or `meeting`, with `partial` and `issues` |
 | `title --meeting ID TITLE` | Updated meeting association |
@@ -583,7 +592,7 @@ The Neovim companion drives the CLI, and scripts can do the same. Commands with 
 
 `status --tmux` and `version` print a plain line, and `auth`, `auth logout`, and plain `doctor` print text for people.
 
-Exit status is 0 or 1. Errors go to stderr, prefixed with `trailmix:`. Some commands print their JSON and still exit 1: `status`, `stop`, `record`, `start` and `toggle` when the session reports an error; `start` and `toggle` also when capture does not reach `recording` or the editor cannot open; `retry` when transcription remains incomplete; and `doctor --json` when a check fails. The JSON then describes that failed state, so read stdout before treating a nonzero exit as "no result". Other failures print nothing on stdout.
+Exit status is 0 or 1. Errors go to stderr, prefixed with `trailmix:`. Some commands print their JSON and still exit 1: `status`, `stop`, `record`, `quick`, `start` and `toggle` when the session reports an error; `quick` when capture does not reach `recording`; `start` and `toggle` also when capture does not reach `recording` or the editor cannot open; `retry` when transcription remains incomplete; and `doctor --json` when a check fails. The JSON then describes that failed state, so read stdout before treating a nonzero exit as "no result". Other failures print nothing on stdout.
 
 `schema_version` is 1. It increases when a field is removed or changes meaning; new fields can appear without a change. The Neovim companion reads only its own version and reports a mismatch as "update the trailmix CLI and plugin together", so install both from the same checkout or release.
 

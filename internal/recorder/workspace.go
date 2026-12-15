@@ -213,13 +213,14 @@ func workspacePreflight(p paths) (settings.Settings, *navigation.Navigator, erro
 	if err != nil {
 		return cfg, nil, err
 	}
+	return cfg, nav, capturePreflight(p, cfg)
+}
+
+func capturePreflight(p paths, cfg settings.Settings) error {
 	if info, err := os.Stat(p.helper); err != nil || info.IsDir() || info.Mode()&0111 == 0 {
-		return cfg, nil, errors.New("capture helper is unavailable; run make build")
+		return errors.New("capture helper is unavailable; run make build")
 	}
-	if err := checkMicrophone(p, cfg.Microphone); err != nil {
-		return cfg, nil, err
-	}
-	return cfg, nav, nil
+	return checkMicrophone(p, cfg.Microphone)
 }
 
 func awaitCapture(p paths, s status) (status, error) {
@@ -237,6 +238,65 @@ func awaitCapture(p paths, s status) (status, error) {
 		}
 	}
 	return s, nil
+}
+
+// Reject even a note-free writer before probing devices. Recheck under the
+// same lock after preflight so a competing start cannot cost us a note.
+func idleForQuick(p paths) (*os.File, error) {
+	guard, err := lifecycleLock(p)
+	if err != nil {
+		return nil, err
+	}
+	s, err := recorderState(p)
+	if err != nil || s.Live {
+		guard.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("recording_conflict: another recording is active; check trailmix status")
+	}
+	return guard, nil
+}
+
+func quick(p paths) error {
+	initial, err := idleForQuick(p)
+	if err != nil {
+		return err
+	}
+	initial.Close()
+	cfg, err := settings.Read()
+	if err != nil {
+		return err
+	}
+	if err := capturePreflight(p, cfg); err != nil {
+		return err
+	}
+	guard, err := idleForQuick(p)
+	if err != nil {
+		return err
+	}
+	note, err := newNote(p, cfg, time.Now())
+	if err != nil {
+		guard.Close()
+		return err
+	}
+	p.transcribe, p.meetingID, p.backend = true, note.ID, cfg.Transcription.Backend
+	s, err := launch(p, "", cfg.Microphone)
+	guard.Close() // Stop must not wait for capture permission.
+	if err == nil {
+		s, err = awaitCapture(p, s)
+	}
+	if err == nil {
+		if s.MeetingID != note.ID || s.Note == nil || s.Note.ID != note.ID || s.Note.Path != note.Path || s.Note.Directory != s.Directory {
+			err = errors.New("recorder identity changed during quick start")
+		} else if err = printStatus(s); err == nil && (!s.Live || s.State != "recording") {
+			err = fmt.Errorf("capture is %s", s.State)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%w; meeting %s retained at %s; check trailmix status before another action", err, note.ID, note.Path)
+	}
+	return nil
 }
 
 func workspace(p paths, command string) error {

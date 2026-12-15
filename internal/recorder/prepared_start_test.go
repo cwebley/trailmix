@@ -95,7 +95,8 @@ func TestPreparedReservation(t *testing.T) {
 	}
 }
 
-func TestPreparedStartCLI(t *testing.T) {
+func startFixture(t *testing.T) (paths, func(...string) (string, error)) {
+	t.Helper()
 	p := testPaths(t)
 	bin := p.home + "/bin"
 	catalogOK(t, os.Mkdir(bin, 0700))
@@ -114,6 +115,7 @@ func TestPreparedStartCLI(t *testing.T) {
 	}
 	// Preflight succeeds. Hold the editor call until stop has completed.
 	script("tmux", `if [ "$1" = -N ]; then
+ : > "$HOME/navigation"
  if [ ! -f "$HOME/recording" ]; then printf 'fixture\t1\t1\t0\t0\tfixture\n'; exit 0; fi
  : > "$HOME/opening"
  while [ -d "$HOME" ] && [ ! -f "$HOME/release" ]; do /bin/sleep 0.02; done
@@ -131,7 +133,7 @@ echo '{"type":"stopped"}'`)
 	// No credentials, assistant jobs or inherited endpoints. The fake helper
 	// emits no audio. Only fixture tools are available for navigation.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	run := func(args ...string) (string, error) {
 		cmd := exec.CommandContext(ctx, cli, args...)
 		cmd.Dir = p.home
@@ -139,7 +141,12 @@ echo '{"type":"stopped"}'`)
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
-	defer func() { putCatalog(t, p.home+"/release", ""); _, _ = request(p.socket, "stop") }()
+	t.Cleanup(func() { putCatalog(t, p.home+"/release", ""); _, _ = request(p.socket, "stop") })
+	return p, run
+}
+
+func TestPreparedStartCLI(t *testing.T) {
+	p, run := startFixture(t)
 	must := func(args ...string) {
 		t.Helper()
 		if out, err := run(args...); err != nil {
@@ -198,6 +205,10 @@ echo '{"type":"stopped"}'`)
 	s := awaitStatus(t, p, func(s status) bool { return s.State == "starting" })
 	if s.MeetingID != first.ID || s.Note == nil || s.Note.Path != first.Path || s.Note.Date != first.Date || s.StartedAt.Before(before) || !s.Note.StartedAt.Equal(s.StartedAt) {
 		t.Fatal(s)
+	}
+	reject("recording_conflict", "quick")
+	if _, err := os.Stat(p.home + "/Documents/TrailMix"); !os.IsNotExist(err) {
+		t.Fatal("redundant quick allocated a note")
 	}
 	reject("recording_conflict", "start", "--meeting", second.ID)
 	select {
