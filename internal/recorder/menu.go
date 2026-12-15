@@ -306,7 +306,10 @@ func browseMeetings(home string, now time.Time, full bool) menuHistory {
 		row := entry{at: at, row: menuRow{ID: id, Label: fmt.Sprintf("%s %s [%s]", label, string(title), id[:8])}}
 		if full {
 			row.row.Label = label + "  " + string(title)
-			row.row.Revision = fmt.Sprintf("%x%x:%t", a.digest, a.prepDigest, future)
+			row.row.Revision = a.panelRevision(future)
+			if a.prep != nil && n.Directory == "" && a.prep.Intent == "reserved" {
+				row.row.Label = "Unresolved reservation. Check meetings show.  " + row.row.Label
+			}
 		}
 		if future {
 			row.date, row.start = a.prep.Schedule.Date, a.prep.Schedule.Start

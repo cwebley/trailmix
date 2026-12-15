@@ -51,11 +51,11 @@ func TestSkillContract(t *testing.T) {
 		"metadata_read content_read local_mutation":    "status recap.status recap.cancel",
 		"content_read":                                 "transcript transcript.output recap.show",
 		"content_read local_mutation":                  "new title title.pending transcript.current transcript.export answers recap.latest recap.recover",
-		"content_read local_mutation local_navigation": "launcher open open.meeting recap.apply",
+		"content_read local_mutation local_navigation": "open open.meeting recap.apply",
 		"recording_control local_mutation":             "record",
 		paid:                                           "retry ask.question ask.stdin recap.generate recap.stdin recap.auto recap.enqueue",
 		paid + " recording_control":                    "quick record.transcribe stop stop.targeted toggle.stop",
-		paid + " recording_control local_navigation":   "start start.prepared toggle.start",
+		paid + " recording_control local_navigation":   "launcher start start.prepared toggle.start",
 	}
 	expected := map[string]string{}
 	for effects, keys := range byEffect {

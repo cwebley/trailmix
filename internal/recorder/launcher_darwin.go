@@ -83,7 +83,7 @@ func (b launcherBinding) identity() string {
 		}
 		fmt.Fprintf(h, " %q %d %d", path, st.Dev, st.Ino)
 	}
-	for _, key := range []string{"HOME", "PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "TMUX", "TMUX_PANE", "TMUX_TMPDIR", "TRAILMIX_TMUX_CLIENT", "TZ"} {
+	for _, key := range []string{"HOME", "PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "TMUX", "TMUX_PANE", "TMUX_TMPDIR", "TRAILMIX_TMUX_CLIENT", "TZ", "TRAILMIX_DISABLE_LAUNCHER_ACTIONS", "TRAILMIX_CAPTURE_HELPER"} {
 		fmt.Fprintf(h, " %q", os.Getenv(key))
 	}
 	return fmt.Sprintf("raise.v1 %x\n", h.Sum(nil))

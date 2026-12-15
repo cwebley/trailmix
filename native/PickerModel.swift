@@ -11,6 +11,13 @@ struct PickerSnapshot: Decodable {
     let Status, Navigation: String
     let Activity: UInt64
     let History: History
+    var Actions = false
+    var Pending = false
+    var Stop: UInt64 = 0
+    var Ticket: UInt64 = 0
+    var Prompt = ""
+    var Result = ""
+    var Delivery = ""
 }
 
 struct PickerModel {
@@ -20,7 +27,35 @@ struct PickerModel {
     private(set) var rows: [Row] = []
     private(set) var selected: String?
     private(set) var inspected: Row?
+    private(set) var stopTarget: UInt64?
     private var snapshot: PickerSnapshot?
+
+    struct Request: Encodable, Equatable {
+        let Kind: String
+        var ID = "", Revision = ""
+        var Ticket: UInt64 = 0
+        var Title = "", Date = "", Clock = "", Zone = "", Duration = "", Agenda = ""
+    }
+
+    mutating func action(_ key: String, repeated: Bool) -> Request? {
+        guard !repeated, let s = snapshot, s.Actions else { return nil }
+        if key == "s", s.Stop != 0 {
+            stopTarget = s.Stop
+            return Request(Kind: "cancel")
+        }
+        if let target = stopTarget {
+            guard key == "y" else { return nil }
+            stopTarget = nil
+            return Request(Kind: "stop", Ticket: target)
+        }
+        if key == "y", s.Ticket != 0 { return Request(Kind: "confirm", Ticket: s.Ticket) }
+        guard s.Ticket == 0 else { return nil }
+        if key == "k" { return Request(Kind: "quick") }
+        if key == "r", let inspected, inspected.ID == selected {
+            return Request(Kind: "record", ID: inspected.ID, Revision: inspected.Revision)
+        }
+        return nil
+    }
     private var query = ""
 
     mutating func activate() -> Effect {
@@ -30,6 +65,7 @@ struct PickerModel {
 
     mutating func refresh(_ next: PickerSnapshot) {
         if next.Activity != snapshot?.Activity { inspected = nil }
+        if stopTarget != next.Stop { stopTarget = nil }
         snapshot = next
         rebuild()
     }

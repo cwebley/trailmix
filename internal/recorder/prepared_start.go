@@ -63,6 +63,10 @@ func (p paths) startCandidate() (association, error) {
 // The transition is one-way, even if launching the process fails. Publish
 // before exec so neither a crash nor a timeout can authorize another attempt.
 func (p *paths) reservePrepared(expected association) (preparation, error) {
+	return p.reserveSelection(expected, "")
+}
+
+func (p *paths) reserveSelection(expected association, revision string) (preparation, error) {
 	root, problem := openCatalogDir(filepath.Join(p.home, "prepared"))
 	if problem != "" {
 		return preparation{}, stateChanged
@@ -75,7 +79,7 @@ func (p *paths) reservePrepared(expected association) (preparation, error) {
 	if err != nil {
 		return preparation{}, err
 	}
-	if a.digest != expected.digest {
+	if a.digest != expected.digest || revision != "" && !matchesSelection(a, revision, time.Now()) {
 		return preparation{}, stateChanged
 	}
 	r := *a.prep
@@ -140,12 +144,15 @@ func (p paths) reconcilePrepared(s status) error {
 	return printStatus(s)
 }
 
-func startPrepared(p paths) error {
+func startPrepared(p paths, consent startConsent) error {
 	a, s, err := beginStart(p, false)
 	if err != nil {
 		return err
 	}
 	if a == nil {
+		if consent.backend != "" {
+			return errors.New("recording_conflict")
+		}
 		return p.reconcilePrepared(s)
 	}
 	defer a.Close()
@@ -155,6 +162,9 @@ func startPrepared(p paths) error {
 	}
 	cfg, nav, err := workspacePreflight(p)
 	if err != nil {
+		return err
+	}
+	if err := consent.check(cfg, a.identity); err != nil {
 		return err
 	}
 	p.transcribe = true
@@ -167,9 +177,12 @@ func startPrepared(p paths) error {
 	if !a.current(p) {
 		return transition
 	}
-	r, err := p.reservePrepared(candidate)
+	r, err := p.reserveSelection(candidate, consent.revision)
 	if err != nil {
 		return err
+	}
+	if err := consent.receipt(a.identity); err != nil {
+		return errReserved
 	}
 	s, err = a.launch(p, "", cfg.Microphone)
 	if err != nil {

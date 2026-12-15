@@ -4,14 +4,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 )
 
-// The AppKit main actor owns activation and drives the clock. Unlike Menu,
-// the panel has neither a writer token in its view nor a control dispatcher.
+// AppKit drives the clock. Keep writer tokens and request contents in Go.
 type Panel struct {
+	panelActions
 	server     *panelServer
 	current    *activation
 	mu         sync.Mutex
@@ -28,9 +27,12 @@ type Panel struct {
 }
 
 type PanelView struct {
-	Status, Navigation string
-	Activity           uint64
-	History            menuHistory
+	Actions, Pending         bool
+	Stop, Ticket             uint64
+	Prompt, Result, Delivery string
+	Status, Navigation       string
+	Activity                 uint64
+	History                  menuHistory
 }
 
 func NewPanel() (*Panel, error) {
@@ -42,7 +44,7 @@ func NewPanel() (*Panel, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Panel{server: s, live: observer{now: time.Now},
+	return &Panel{panelActions: b.actions(), server: s, live: observer{now: time.Now},
 		read: func() briefStatus {
 			if !b.bound() {
 				return observation("unknown", "invalid_reply")
@@ -98,6 +100,8 @@ func (p *Panel) Reset() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.live.reset()
+	p.cancelReview()
+	p.selected = stopSelection{}
 	p.refreshed = time.Time{}
 	p.history = menuHistory{Status: "Loading meetings"}
 }
@@ -127,7 +131,7 @@ func (p *Panel) Tick() PanelView {
 			}
 		}()
 	}
-	b, _ := p.live.view()
+	b, click := p.live.view()
 	v := PanelView{Status: b.Phase, History: p.history, Navigation: p.navigation}
 	if b.validLive() {
 		v.Status += "  " + b.MeetingID
@@ -138,6 +142,7 @@ func (p *Panel) Tick() PanelView {
 		p.change++
 	}
 	v.Activity = p.change
+	p.actionView(&v, click)
 	return v
 }
 
@@ -147,18 +152,15 @@ func (p *Panel) Open(id, revision string) {
 	if p.navigation == "Opening notes" {
 		return
 	}
-	matches := func(h menuHistory) bool {
-		match := func(r menuRow) bool { return r.ID == id && r.Revision == revision && revision != "" }
-		return slices.ContainsFunc(h.Recent, match) || slices.ContainsFunc(h.Upcoming, match)
-	}
-	if !matches(p.history) {
+	a := PanelAction{ID: id, Revision: revision}
+	if !p.history.hasRow(a) {
 		p.navigation = "Selection changed. Inspect again."
 		return
 	}
 	p.navigation = "Opening notes"
 	go func() {
 		result := "Selection changed. Inspect again."
-		if matches(p.list()) {
+		if p.list().hasRow(a) {
 			result = "Notes opened"
 			if p.open(id) != nil {
 				result = "Could not open notes. Check the note and workspace."

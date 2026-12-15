@@ -219,7 +219,15 @@ Opening a historical note does not select a new name. Explicit recap generation 
 
 From source on macOS 15+, run `make launcher` to build the CLI and its adjacent `bin/trailmix-launcher`. Neither the installer nor the release archive includes this picker. Run `bin/trailmix launcher` to show it, even if the menu is hidden or not running. A second invocation raises the same panel and clears the filter. No global shortcut is installed.
 
-Type to filter upcoming preparations and history by date, title or full ID. Use Up and Down to select, Return to inspect actions and Command-O to open that exact note through the existing tmux workspace. Check the message in the panel if navigation fails. Recorder status is display-only. Browsing never prepares, records or stops. Escape or leaving the panel dismisses it. Command-Q quits the picker. It also exits after a minute hidden.
+Type to filter upcoming preparations and history by date, title or full ID. Use Up and Down to select, Return to inspect actions and Command-O to open that exact note through the existing tmux workspace. Check the message in the panel if navigation fails. Browsing never prepares, records or stops. Escape or leaving the panel dismisses it. Command-Q quits the picker. It also exits after a minute hidden unless a preparation is pending. Closing the panel never stops a writer or cancels a submitted command.
+
+Review each of these actions, then press Command-Y to confirm or Escape to dismiss:
+
+- Command-P opens Prepare. Tab through title, ISO date, time, named zone, duration and optional agenda. Press Command-P again to review. If creation is unconfirmed, Command-P reviews the same request for retry. The panel retains its inputs in memory until success or quit. Keep the request ID and inputs for CLI recovery with `new --request-id`. Scheduling never starts recording.
+- After Return, Command-R records the selected prepared meeting once and opens its note. Command-K starts a separate Quick recording with a new note and no editor. Both require the capture helper. Run `make build` as well as `make launcher`. Both write locally and send microphone and system audio to the displayed transcription provider. Automatic recap can send notes and transcripts to your configured assistant. Both services may charge.
+- Command-S targets the current writer shown above the list, even when it has no note. Stop acknowledgement does not confirm a save.
+
+The panel waits up to 45 seconds for a preparation or start command. Check `trailmix status` and `trailmix meetings show ID` after an uncertain start or failed navigation. Use `meetings list` if Quick returned no ID. Never retry blindly or remove a reservation. Quit and relaunch with `TRAILMIX_DISABLE_LAUNCHER_ACTIONS=1` to keep browsing and Open without Prepare, recording or Stop.
 
 Use the same shell environment each time. The existing TrailMix home must be yours and not group- or world-writable. Use a clean absolute path for `TRAILMIX_HOME`. The picker uses a private per-user socket under `/private/tmp`. Quit it before changing homes, tmux clients, settings roots or builds. The CLI waits up to three seconds for focus acknowledgement. Exit 0 has no output. On `launcher_unavailable`, check the visible panel before retrying. An empty catalog shows "No meetings" in the panel.
 

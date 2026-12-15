@@ -16,3 +16,9 @@ Use the 014 selection state and existing CLI contracts. No new scheduling store,
 With a fake dispatcher assert exact argv and effects for each action, including titles with shell characters. Race reschedule, midnight, a second client starting, stale stop, repeated keys, vanished notes and delayed acknowledgement. Exercise a prepared meeting with no recording and low-level capture without a note. Invoke Quick with an active writer and assert unchanged writer identity, no second start, no new note and no reservation. Verify no unintended CLI calls and no live provider, editor or audio.
 
 Disable actions separately from browsing. Keep pending notes and reservations, recover through the compatible CLI and never stop a writer on panel close.
+
+## Local closeout
+
+Added separate keyboard actions with confirmation, request IDs and agenda stdin, and targeted Stop through the observer. A private CLI wrapper checks the displayed backend and prepared revision inside the existing start paths. The panel compares the launch receipt with a fresh writer sample, including after command failure. A 45-second foreground timeout never sends Stop. No new persistent store.
+
+Passed the universal launcher build, `make test-launcher test-menu`, `go test -race ./...` and diff checks with synthetic fixtures. No live AppKit, permissions, provider, capture, editor or shortcut trial. Quit and restart with `TRAILMIX_DISABLE_LAUNCHER_ACTIONS=1` for browsing and Open only. Keep notes and reservations. Recover through the compatible CLI with the original request ID or inspect status and the exact meeting before further action. PR 016 is the next gate. External launcher qualification still needs separate approval.

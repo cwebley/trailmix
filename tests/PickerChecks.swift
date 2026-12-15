@@ -42,6 +42,29 @@ struct PickerChecks {
         precondition(picker.rows.count == 2 && picker.selected == a.ID)
         precondition(picker.press(.enter) == nil && picker.press(.open) == .open(a))
         precondition(picker.press(.open) == nil)
+        var live = PickerSnapshot(Status: "recording", Navigation: "", Activity: 2,
+                                  History: .init(Recent: [a], Upcoming: nil, Status: ""))
+        picker.refresh(live)
+        precondition(picker.action("k", repeated: false) == nil)
+        live.Actions = true
+        live.Stop = 7
+        picker.refresh(live)
+        precondition(picker.action("r", repeated: false) == nil)
+        precondition(picker.press(.enter) == nil && picker.action("y", repeated: false) == nil)
+        precondition(picker.action("r", repeated: false) == .init(Kind: "record", ID: a.ID, Revision: "1"))
+        precondition(picker.action("k", repeated: false) == .init(Kind: "quick"))
+        for key in ["r", "k", "s", "y"] { precondition(picker.action(key, repeated: true) == nil) }
+        precondition(picker.action("s", repeated: false)?.Kind == "cancel")
+        live.Stop = 8
+        picker.refresh(live)
+        precondition(picker.action("y", repeated: false) == nil)
+        precondition(picker.action("s", repeated: false)?.Kind == "cancel")
+        precondition(picker.action("y", repeated: false) == .init(Kind: "stop", Ticket: 8))
+        live.Ticket = 12
+        picker.refresh(live)
+        precondition(picker.action("y", repeated: true) == nil)
+        precondition(picker.action("y", repeated: false) == .init(Kind: "confirm", Ticket: 12))
+        precondition(picker.activate() == .focusFilter && picker.action("y", repeated: false) == nil)
         picker.filter("nothing")
         precondition(picker.press(.enter) == nil && picker.press(.open) == nil)
     }

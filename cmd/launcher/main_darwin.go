@@ -41,4 +41,20 @@ func PickerTick() *C.char { data, _ := json.Marshal(panel.Tick()); return C.CStr
 //export PickerOpen
 func PickerOpen(id, revision *C.char) { panel.Open(C.GoString(id), C.GoString(revision)) }
 
+//export PickerPending
+func PickerPending() C.int {
+	if panel.HasPending() {
+		return 1
+	}
+	return 0
+}
+
+//export PickerAction
+func PickerAction(request *C.char) {
+	var action recorder.PanelAction
+	if json.Unmarshal([]byte(C.GoString(request)), &action) == nil {
+		panel.Action(action)
+	}
+}
+
 func main() {}

@@ -252,7 +252,7 @@ func awaitCapture(p paths, s status) (status, error) {
 	return s, nil
 }
 
-func quick(p paths) error {
+func quick(p paths, consent startConsent) error {
 	a, _, err := beginStart(p, false)
 	if err != nil {
 		return err
@@ -265,11 +265,17 @@ func quick(p paths) error {
 	if err != nil {
 		return err
 	}
+	if err := consent.check(cfg, a.identity); err != nil {
+		return err
+	}
 	if err := capturePreflight(p, cfg); err != nil {
 		return err
 	}
 	note, err := a.newNote(p, cfg, time.Now())
 	if err != nil {
+		return err
+	}
+	if err := consent.receipt(a.identity); err != nil {
 		return err
 	}
 	p.transcribe, p.meetingID, p.backend = true, note.ID, cfg.Transcription.Backend

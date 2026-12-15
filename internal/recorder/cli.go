@@ -42,7 +42,8 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix toggle                       Start a meeting, or stop active capture
   trailmix open                         Open active or most recent meeting notes
   trailmix open --meeting ID            Open one saved note without recording
-  trailmix launcher                     Raise the optional macOS meeting picker without recording
+  trailmix launcher                     Raise the optional macOS picker without recording
+                                        Separate actions can prepare, record, open or stop
   trailmix meetings pick                Print full ID only; terminal menu on stderr, cancel exits 1
   trailmix recap show ID [--json]       Print saved Markdown or JSON without generation
   trailmix recap apply ID               Restore in a managed buffer without saving or generating
@@ -174,11 +175,13 @@ func RunVersion(args []string, version string) error {
 		return doctor(p, args[1:])
 	case "ask", "answers":
 		return runAnswers(p, args[0], args[1:])
+	case "_panel-start":
+		return panelStart(p, args[1:])
 	case "quick":
 		if len(args) != 1 {
 			return errors.New("usage: trailmix quick")
 		}
-		return quick(p)
+		return quick(p, startConsent{})
 	case "start":
 		flags := flag.NewFlagSet("start", flag.ContinueOnError)
 		flags.Func("meeting", "full prepared meeting ID", func(id string) error {
@@ -196,7 +199,7 @@ func RunVersion(args []string, version string) error {
 			return errors.New("usage: trailmix start [--meeting ID] [--backend openai|deepgram]")
 		}
 		if p.meetingID != "" {
-			return startPrepared(p)
+			return startPrepared(p, startConsent{})
 		}
 		return workspace(p, "start")
 	case "toggle", "open":
