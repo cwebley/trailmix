@@ -58,7 +58,9 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix config [show | set KEY VALUE]  Configure notes, microphone, recap, and transcription.backend
   trailmix status                       Show active or last recording as JSON
   trailmix status --tmux                Short recording label for a tmux status line
+  trailmix status --identity            Probe the live writer as JSON
   trailmix stop                         Stop and finalize local tracks
+  trailmix stop --meeting ID --instance TOKEN [--json]  Request stop of that writer only
   trailmix transcript [--meeting ID | --output DIR] [--json]  Read a meeting's transcript
   trailmix transcript --meeting ID --export [--json]  Write the transcript beside its note
   trailmix ask --meeting ID [--question TEXT]  Ask the configured assistant; otherwise reads JSON stdin
@@ -127,6 +129,12 @@ func RunVersion(args []string, version string) error {
 	p, err := config()
 	if err != nil {
 		return err
+	}
+	if args[0] == "status" && len(args) == 2 && args[1] == "--identity" {
+		return controlCommand(p.socket, nil)
+	}
+	if args[0] == "stop" && len(args) > 1 {
+		return controlCommand(p.socket, args[1:])
 	}
 	// Historical navigation never takes the recorder lifecycle lock.
 	if args[0] == "open" && len(args) == 3 && args[1] == "--meeting" {

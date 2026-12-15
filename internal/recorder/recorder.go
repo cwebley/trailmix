@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -111,6 +110,7 @@ func config() (paths, error) {
 }
 
 type session struct {
+	identity     writerIdentity // Immutable for the lifetime of this listener.
 	mu           sync.Mutex
 	status       status
 	stop         chan struct{}
@@ -151,6 +151,13 @@ func (s *session) snapshot() status {
 }
 
 func (s *session) stopRecording() { s.once.Do(func() { close(s.stop) }) }
+
+func (s *session) durationLimit(maxDuration time.Duration) {
+	s.mu.Lock()
+	s.status.Warnings = append(s.status.Warnings, fmt.Sprintf("stopped automatically at the %s recording limit", maxDuration))
+	s.mu.Unlock()
+	s.stopRecording()
+}
 
 func serve(p paths, output, mic string) error {
 	return serveWithRecordingWriter(p, output, mic, meeting.WriteJSON)
@@ -212,8 +219,9 @@ func serveWithRecordingWriter(p paths, output, mic string, write func(string, an
 		return err
 	}
 	s := &session{
-		status: status{State: "starting", MeetingID: id, Directory: output, Microphone: mic, StartedAt: time.Now().UTC()},
-		stop:   make(chan struct{}), finished: make(chan struct{}),
+		identity: writerIdentity{id, "w-" + meeting.NewID()},
+		status:   status{State: "starting", MeetingID: id, Directory: output, Microphone: mic, StartedAt: time.Now().UTC()},
+		stop:     make(chan struct{}), finished: make(chan struct{}),
 		indicator: indicator,
 	}
 	if p.meetingID != "" {
@@ -267,21 +275,7 @@ func serveWithRecordingWriter(p paths, output, mic string, write func(string, an
 			go func() {
 				defer clients.Done()
 				defer conn.Close()
-				_ = conn.SetDeadline(time.Now().Add(40 * time.Second))
-				var req struct {
-					Command string `json:"command"`
-				}
-				if err := json.NewDecoder(io.LimitReader(conn, 4096)).Decode(&req); err != nil {
-					return
-				}
-				if req.Command == "stop" {
-					s.stopRecording()
-					<-s.finished
-				} else if req.Command != "status" {
-					_ = json.NewEncoder(conn).Encode(status{State: "error", Error: "unknown recorder command"})
-					return
-				}
-				_ = json.NewEncoder(conn).Encode(s.snapshot())
+				s.handleControl(conn)
 			}()
 		}
 	}()
@@ -295,12 +289,7 @@ func serveWithRecordingWriter(p paths, output, mic string, write func(string, an
 		case <-s.finished:
 		}
 	}()
-	limit := time.AfterFunc(p.maxDuration, func() {
-		s.mu.Lock()
-		s.status.Warnings = append(s.status.Warnings, fmt.Sprintf("stopped automatically at the %s recording limit", p.maxDuration))
-		s.mu.Unlock()
-		s.stopRecording()
-	})
+	limit := time.AfterFunc(p.maxDuration, func() { s.durationLimit(p.maxDuration) })
 	defer limit.Stop()
 	err = capture(p, s)
 	s.mu.Lock()

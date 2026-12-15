@@ -45,7 +45,7 @@ func TestSkillContract(t *testing.T) {
 	}
 	const paid = "content_read local_mutation external_transfer potential_charge"
 	byEffect := map[string]string{
-		"metadata_read":                                "help version skill auth.openai.help auth.openai.status auth.deepgram.help auth.deepgram.status config.show devices doctor meetings.list meetings.show meetings.coverage meetings.pick meetings.upcoming usage.meeting usage.since",
+		"metadata_read":                                "help version skill auth.openai.help auth.openai.status auth.deepgram.help auth.deepgram.status config.show devices doctor meetings.list meetings.show meetings.coverage meetings.pick meetings.upcoming usage.meeting usage.since status.identity",
 		"local_mutation":                               "auth.openai.save auth.openai.logout auth.deepgram.save auth.deepgram.logout",
 		"metadata_read local_mutation":                 "config.set meetings.reschedule status.tmux",
 		"metadata_read content_read local_mutation":    "status recap.status recap.cancel",
@@ -54,7 +54,7 @@ func TestSkillContract(t *testing.T) {
 		"content_read local_mutation local_navigation": "open open.meeting recap.apply",
 		"recording_control local_mutation":             "record",
 		paid:                                           "retry ask.question ask.stdin recap.generate recap.stdin recap.auto recap.enqueue",
-		paid + " recording_control":                    "quick record.transcribe stop toggle.stop",
+		paid + " recording_control":                    "quick record.transcribe stop stop.targeted toggle.stop",
 		paid + " recording_control local_navigation":   "start start.prepared toggle.start",
 	}
 	expected := map[string]string{}
@@ -212,6 +212,9 @@ func TestSkillExamples(t *testing.T) {
 		t.Fatal(observed)
 	}
 	putCatalog(t, p.home+"/release", "")
+	if !strings.Contains(run("status.identity", true), active.MeetingID) || !strings.Contains(run("stop.targeted", false), "target_mismatch") {
+		t.Fatal("live identity or targeted refusal missing")
+	}
 	run("stop", true)
 	for _, key := range []string{"record", "record.transcribe", "quick", "toggle.start"} {
 		catalogOK(t, os.Remove(p.home+"/recording"))

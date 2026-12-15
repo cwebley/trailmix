@@ -91,6 +91,10 @@ trailmix toggle   # Full start when idle; stop active capture otherwise
 
 While recording, TrailMix prevents idle display sleep and idle system sleep so ScreenCaptureKit keeps its display target even when you are not using the keyboard or mouse. Normal sleep settings resume when capture stops or fails. This does not prevent closing the lid, manually putting the Mac to sleep, or guarantee capture survives locking the screen. Recordings stop automatically after 3 hours, so a forgotten session cannot run overnight; `status` then shows a warning naming the limit. Low-level `record --max-duration 90m` sets a different limit. Repeated `start` reopens the active meeting. An active low-level recording without notes blocks `start`; `toggle` can still stop it. Capture continues if the editor closes, transcription fails, or navigation fails. A navigation error reports the note path and tmux attach target; retry with `open`, or finish with `stop`. Startup can remain `starting` while macOS asks for permission. Only `recording` confirms capture.
 
+For a stop tied to one writer, first run `trailmix status --identity`. This read-only probe returns JSON with `meeting_id` and `instance`, even for capture without notes. Keep the pair you verified. Run `trailmix stop --meeting ID --instance TOKEN --json` with those exact values. Omit `--json` for text. An `accepted` result means the writer latched stop. It does not confirm file finalization, transcription drain or persistence. Configured export, transcription and paid recap work can still run.
+
+Both commands use a two-second socket deadline. On exit 1, check the result: `target_mismatch` means the writer rejected the pair, `unsupported_recorder` means the recorder lacks this protocol, and `no_verified_writer` does not prove idle. After `indeterminate_delivery`, stop may already be underway. Probe again and compare both IDs. Check recording status separately. Disappearance does not prove success. Never substitute a new pair, plain `stop` or `toggle`. Plain `stop` remains global and waits for finalization.
+
 Notes default to `~/Documents/TrailMix/YYYY-MM-DD/HH-MM-SS.md` in local time. Collisions get a numeric suffix. Each daily `trailmix-YYYY-MM-DD` tmux session has one window per meeting, starting in the daily notes directory. Original dates and paths survive midnight and recorder restart. `open` recreates closed targets and restores the note if its Neovim window switched to another buffer, preserving unsaved text there.
 
 TrailMix prefers the invoking tmux client's best available identity, captured before recorder startup, then the most recently active eligible attached client. When several clients share a pane, tmux cannot identify the invoking client from `TMUX_PANE` alone. A tmux binding can supply `TRAILMIX_TMUX_CLIENT` using `#{client_name}` to make that choice explicit. From an external hotkey, leave it unset. With no attached client, TrailMix runs the terminal command and waits for a client to attach. This slice uses the invoking tmux server or the default server from an external hotkey.
@@ -624,7 +628,8 @@ The Neovim companion drives the CLI, and scripts can do the same. Commands with 
 | Command | Stdout |
 | --- | --- |
 | `skill --json` | `manifest_version`, `cli_version`, `rules` and `operations` with argv examples excluding the executable |
-| `status`, `stop`, `record`, `quick` | Recording status |
+| Plain `status`, plain `stop`, `record`, `quick` | Recording status |
+| `status --identity`, `stop --meeting ID --instance TOKEN --json` | `result`, plus `meeting_id` and `instance` on `identity` or `accepted` |
 | `start`, `toggle`, `open` | Recording status, or the meeting association when nothing is recording |
 | `meetings list [--since 7d] --json`, `meetings show ID --json` | Saved metadata under `meetings` or `meeting`, with `partial` and `issues` |
 | `open --meeting ID` | Selected meeting association, even during another recording |
@@ -645,7 +650,7 @@ The Neovim companion drives the CLI, and scripts can do the same. Commands with 
 
 `status --tmux` and `version` print a plain line, and `auth`, `auth logout`, and plain `doctor` print text for people.
 
-Exit status is 0 or 1. Errors go to stderr, prefixed with `trailmix:`. Some commands print their JSON and still exit 1: `status`, `stop`, `record`, `quick`, `start` and `toggle` when the session reports an error; `quick` when capture does not reach `recording`; `start` and `toggle` also when capture does not reach `recording` or the editor cannot open; `retry` when transcription remains incomplete; and `doctor --json` when a check fails. The JSON then describes that failed state, so read stdout before treating a nonzero exit as "no result". Other failures print nothing on stdout.
+Exit status is 0 or 1. Errors go to stderr, prefixed with `trailmix:`. `status --identity` and `stop --meeting ID --instance TOKEN --json` print a JSON `result` and exit 1 on a rejected, unavailable or uncertain exchange. Invalid arguments leave stdout empty. Other commands can also print JSON and exit 1: plain `status`, plain `stop`, `record`, `quick`, `start` and `toggle` when the session reports an error; `quick` when capture does not reach `recording`; `start` and `toggle` also when capture does not reach `recording` or the editor cannot open; `retry` when transcription remains incomplete; and `doctor --json` when a check fails. The JSON then describes that failed state, so read stdout before treating a nonzero exit as "no result". Other failures print nothing on stdout.
 
 `schema_version` is 1. It increases when a field is removed or changes meaning; new fields can appear without a change. The Neovim companion reads only its own version and reports a mismatch as "update the trailmix CLI and plugin together", so install both from the same checkout or release.
 
