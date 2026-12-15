@@ -5,6 +5,19 @@ struct MenuSnapshot: Decodable {
         struct Row: Decodable { let ID, Label: String }
         let Recent, Upcoming: [Row]?
         let Status: String
+
+        func title(for row: Row) -> String {
+            func compact(_ meeting: Row) -> String {
+                let suffix = " [\(meeting.ID.prefix(8))]"
+                return meeting.Label.hasSuffix(suffix) ? String(meeting.Label.dropLast(suffix.count)) : meeting.Label
+            }
+            let title = compact(row)
+            let duplicates = ((Recent ?? []) + (Upcoming ?? [])).filter {
+                $0.ID != row.ID && compact($0) == title
+            }
+            if duplicates.contains(where: { $0.Label == row.Label }) { return "\(title) [\(row.ID)]" }
+            return duplicates.isEmpty ? title : row.Label
+        }
     }
     let Label, Summary, Failure, Delivery, Notice, Navigation: String
     let Details: [String]

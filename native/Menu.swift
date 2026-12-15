@@ -4,6 +4,7 @@ import AppKit
 final class TrailMixMenu: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
+    private let idleIcon = NSImage(systemSymbolName: "waveform", accessibilityDescription: "TrailMix idle")
     private var selection = MenuSelection()
     private var sleeping = false
     private var tracking = false
@@ -68,7 +69,9 @@ final class TrailMixMenu: NSObject, NSMenuDelegate {
             invalidate()
             return
         }
-        item.button?.title = view.Label
+        let icon = view.Label == "idle" ? idleIcon : nil
+        item.button?.image = icon
+        item.button?.title = icon == nil ? view.Label : ""
         item.button?.setAccessibilityLabel("TrailMix " + view.Label)
         guard tracking else { return }
         if expand { selection.begin(view.Stop) }
@@ -86,7 +89,9 @@ final class TrailMixMenu: NSObject, NSMenuDelegate {
             let meeting = i % 3 < group.count ? group[i % 3] : nil
             entry.isHidden = meeting == nil && i % 3 != 0
             entry.isEnabled = meeting != nil
-            entry.title = meeting.map { MenuSelection.Action.open.rawValue + ": " + $0.Label } ?? "None listed"
+            entry.title = meeting.map { view.History.title(for: $0) } ?? "None listed"
+            entry.toolTip = meeting.map { MenuSelection.Action.open.rawValue + ": " + $0.Label }
+            entry.setAccessibilityLabel(entry.toolTip ?? entry.title)
             entry.representedObject = meeting?.ID
         }
     }
@@ -103,6 +108,7 @@ final class TrailMixMenu: NSObject, NSMenuDelegate {
         TMReset()
         selection.begin(0)
         menu.cancelTracking()
+        item.button?.image = nil
         item.button?.title = "unknown"
         item.button?.setAccessibilityLabel("TrailMix unknown")
     }

@@ -13,6 +13,23 @@ struct PickerChecks {
         }
         precondition(picker.activate() == .focusFilter)
         update([a, b])
+        let timed = Row(ID: "1", Label: "2026-02-21 09:00 -05:00  Design  review", Revision: "1")
+        precondition(timed.display == ("Design  review", "2026-02-21 09:00 -05:00"))
+        let warning = Row(ID: "2", Label: "Unresolved reservation. Check meetings show.  2026-02-21  Design", Revision: "1")
+        precondition(warning.display == (warning.Label, ""))
+        let many = (0..<16).map { Row(ID: String($0), Label: "2026-02-21  Meeting \($0)", Revision: "1") }
+        update(many)
+        for row in many {
+            precondition(picker.visibleRows.count == 8 && picker.visibleRows.contains(row) && picker.selected == row.ID)
+            _ = picker.press(.down)
+        }
+        picker.filter("Meeting 15")
+        precondition(Array(picker.visibleRows) == [many[15]])
+        picker.filter("missing")
+        precondition(picker.visibleRows.isEmpty)
+        picker.filter("")
+        update([a, b])
+        precondition(picker.identifierHint(a) == a.ID && picker.identifierHint(b) == b.ID)
         precondition(picker.selected == a.ID && picker.press(.open) == nil)
         precondition(picker.press(.down) == nil && picker.selected == b.ID)
         precondition(picker.press(.enter) == nil)
@@ -34,7 +51,7 @@ struct PickerChecks {
         picker.filter("PLANNING")
         precondition(picker.rows.count == 2)
         picker.filter(b.ID)
-        precondition(picker.rows == [b])
+        precondition(picker.rows == [b] && picker.identifierHint(b).isEmpty)
         precondition(picker.press(.enter) == nil)
         precondition(picker.press(.escape) == .dismiss && picker.press(.open) == nil)
         precondition(picker.activate() == .focusFilter)

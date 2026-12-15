@@ -1,12 +1,58 @@
 import AppKit
 
+private final class PickerContent: NSView {
+    override var isFlipped: Bool { true }
+}
+
+private final class MeetingLine: NSView {
+    let title = NSTextField(labelWithString: "")
+    let date = NSTextField(labelWithString: "")
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        title.font = .systemFont(ofSize: 14, weight: .medium)
+        title.lineBreakMode = .byTruncatingTail
+        date.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        date.textColor = .secondaryLabelColor
+        addSubview(title)
+        addSubview(date)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ row: PickerSnapshot.Row, hint: String, selected: Bool) {
+        let display = row.display
+        title.stringValue = display.title
+        date.stringValue = [hint, display.date].filter { !$0.isEmpty }.joined(separator: "   ")
+        let width = date.fittingSize.width
+        date.frame = NSRect(x: bounds.width - width - 10, y: 9, width: width, height: 17)
+        title.frame = NSRect(x: 10, y: 8, width: bounds.width - width - 32, height: 19)
+        isHidden = false
+        needsDisplay = true
+        highlighted = selected
+    }
+
+    private var highlighted = false
+    override func draw(_ dirtyRect: NSRect) {
+        if highlighted {
+            NSColor.controlAccentColor.withAlphaComponent(0.22).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+        }
+    }
+}
+
 @main @MainActor
-final class Picker: NSPanel, NSWindowDelegate, NSTextFieldDelegate {
-    private let search = NSTextField()
+final class Picker: NSPanel, NSWindowDelegate, NSSearchFieldDelegate {
+    private static let width: CGFloat = 660
+    private static let maxHeight: CGFloat = 520
+    private let search = NSSearchField()
     private let status = NSTextField(labelWithString: "")
     private let message = NSTextField(labelWithString: "")
     private let actions = NSTextField(labelWithString: "")
-    private let labels = (0..<9).map { _ in NSTextField(labelWithString: "") }
+    private let rows = (0..<PickerModel.capacity).map { _ in MeetingLine(frame: .zero) }
+    private let headings = (0..<2).map { _ in NSTextField(labelWithString: "") }
+    private let detail = NSTextField(labelWithString: "")
+    private let divider = NSBox()
     private let form = (0..<6).map { _ in NSTextField() }
     private let prompt = NSTextField(wrappingLabelWithString: "")
     private let result = NSTextField(wrappingLabelWithString: "")
@@ -20,7 +66,7 @@ final class Picker: NSPanel, NSWindowDelegate, NSTextFieldDelegate {
         guard CommandLine.arguments.count == 1, PickerStart() == 1 else { exit(1) }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        let panel = Picker(contentRect: NSRect(x: 0, y: 0, width: 800, height: 516),
+        let panel = Picker(contentRect: NSRect(x: 0, y: 0, width: width, height: maxHeight),
                            styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         panel.setup()
         withExtendedLifetime(panel) { app.run() }
@@ -35,28 +81,33 @@ final class Picker: NSPanel, NSWindowDelegate, NSTextFieldDelegate {
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
-        search.placeholderString = "Filter by title, date or meeting ID"
+        contentView = PickerContent(frame: NSRect(origin: .zero, size: frame.size))
+        search.placeholderString = "Search meetings by title, date or ID"
         search.delegate = self
-        for (i, field) in ([status, search] + labels + [actions, message]).enumerated() {
-            field.frame = NSRect(x: 20, y: 462 - i * 31, width: 760, height: 25)
-            field.font = .systemFont(ofSize: 14)
-            field.lineBreakMode = .byTruncatingTail
-            contentView?.addSubview(field)
+        search.font = .systemFont(ofSize: 16)
+        search.controlSize = .large
+        divider.boxType = .separator
+        for field in headings + [status, detail, actions, message] {
+            field.font = .systemFont(ofSize: 12, weight: .medium)
+            field.textColor = .secondaryLabelColor
         }
+        for field in [prompt, result, actions, message, status] {
+            field.maximumNumberOfLines = 0
+            field.cell?.wraps = true
+        }
+        for view: NSView in [search, status, detail, prompt, result, actions, message, divider] {
+            contentView?.addSubview(view)
+        }
+        for view in rows { contentView?.addSubview(view) }
+        for view in headings { contentView?.addSubview(view) }
         let hints = ["Title", "Date, YYYY-MM-DD", "Time, HH:MM", "Zone, e.g. America/New_York",
                      "Duration, e.g. 45m", "Agenda, optional"]
         for (i, field) in form.enumerated() {
             field.placeholderString = hints[i]
             field.delegate = self
-            field.frame = labels[i].frame
+            field.font = .systemFont(ofSize: 14)
             field.nextKeyView = form[(i + 1) % form.count]
             field.isHidden = true
-            contentView?.addSubview(field)
-        }
-        prompt.frame = NSRect(x: 20, y: 135, width: 760, height: 265)
-        result.frame = NSRect(x: 20, y: 8, width: 760, height: 74)
-        for field in [prompt, result] {
-            field.font = .systemFont(ofSize: 14)
             contentView?.addSubview(field)
         }
         let center = NSWorkspace.shared.notificationCenter
@@ -73,6 +124,7 @@ final class Picker: NSPanel, NSWindowDelegate, NSTextFieldDelegate {
             search.abortEditing()
             search.stringValue = ""
             awaitingFocus = now
+            setContentSize(NSSize(width: Self.width, height: Self.maxHeight))
             center()
             NSApp.activate(ignoringOtherApps: true)
             makeKeyAndOrderFront(nil)
@@ -106,9 +158,13 @@ final class Picker: NSPanel, NSWindowDelegate, NSTextFieldDelegate {
 
     private func render() {
         guard let snapshot else { return }
-        status.stringValue = "Recorder: \(snapshot.Status)     \(snapshot.History.Status)"
-        message.stringValue = snapshot.Delivery + "   " + snapshot.Navigation
+        let idle = snapshot.Status == "idle"
+        status.stringValue = idle ? "Idle" : "Recorder: " + snapshot.Status
+        status.textColor = idle ? .secondaryLabelColor : .labelColor
+        message.stringValue = [snapshot.History.Status, snapshot.Delivery, snapshot.Navigation]
+            .filter { !$0.isEmpty }.joined(separator: "   ")
         result.stringValue = snapshot.Result
+        detail.stringValue = ""
         let stopping = model.stopTarget != nil
         let reviewing = stopping || snapshot.Ticket != 0
         search.isEnabled = !preparing && !reviewing
@@ -116,37 +172,89 @@ final class Picker: NSPanel, NSWindowDelegate, NSTextFieldDelegate {
         prompt.isHidden = !reviewing
         prompt.stringValue = stopping ? "Stop this writer?\n" + snapshot.Status : snapshot.Prompt
         let stop = snapshot.Stop != 0 ? "   ⌘S: Stop" : ""
-        for field in labels { field.isHidden = reviewing || preparing }
+        for view in rows { view.isHidden = true }
+        for view in headings { view.isHidden = true }
+
+        // Lay out from the top so filtering never moves the search field.
+        let width = Self.width - 40
+        var y: CGFloat = 24
+        func place(_ view: NSView, height: CGFloat, inset: CGFloat = 20) {
+            view.frame = NSRect(x: inset, y: y, width: Self.width - 2 * inset, height: height)
+            y += height
+        }
+        func text(_ field: NSTextField, gap: CGFloat = 8) {
+            field.isHidden = field.stringValue.isEmpty
+            guard !field.isHidden else { return }
+            y += gap
+            let limit = NSSize(width: width, height: .greatestFiniteMagnitude)
+            place(field, height: ceil(field.cell?.cellSize(forBounds: NSRect(origin: .zero, size: limit)).height ?? 20))
+        }
+        search.frame = NSRect(x: 18, y: y, width: width - (idle ? 54 : 0), height: 32)
+        status.alignment = idle ? .right : .left
+        if idle { status.frame = NSRect(x: Self.width - 70, y: y + 8, width: 50, height: 18) }
+        y += 32
+        if !idle { text(status) }
+        defer {
+            text(detail)
+            text(message)
+            text(result)
+            y += 12
+            place(divider, height: 1, inset: 0)
+            text(actions, gap: 11)
+            let height = y + 13
+            if frame.height != height {
+                var next = frame
+                next.origin.y = frame.maxY - height
+                next.size.height = height
+                setFrame(Self.fit(next, inside: screen?.visibleFrame), display: true)
+            }
+        }
         if reviewing {
-            actions.stringValue = "⌘Y: Confirm     Esc: Cancel" + (stopping ? "" : stop)
+            text(prompt, gap: 16)
+            actions.stringValue = "⌘Y Confirm     Esc Cancel" + (stopping ? "" : stop)
             return
         }
         if preparing {
-            actions.stringValue = "Tab: Next field     ⌘P: Review preparation     Esc: Cancel" + stop
+            for field in form { y += 8; place(field, height: 25) }
+            actions.stringValue = "Tab Next field     ⌘P Review preparation     Esc Cancel" + stop
             return
         }
-        let first = max(0, min(model.rows.count - labels.count, model.index - 4))
-        for (i, field) in labels.enumerated() {
-            let pos = first + i
-            guard pos < model.rows.count else {
-                field.stringValue = i == 0 && snapshot.History.Status.isEmpty ? (search.stringValue.isEmpty ? "No meetings" : "No matches") : ""
-                field.drawsBackground = false
-                field.textColor = .secondaryLabelColor
-                continue
+        var previous = ""
+        var headingIndex = 0
+        for (i, row) in model.visibleRows.enumerated() {
+            let group = model.group(row)
+            if group != previous {
+                let heading = headings[headingIndex]
+                headingIndex += 1
+                heading.stringValue = group
+                heading.isHidden = false
+                y += 13
+                place(heading, height: 18)
+                y += 4
+                previous = group
             }
-            let row = model.rows[pos]
-            field.stringValue = "\(model.group(row))   \(row.ID)   \(row.Label)"
-            field.drawsBackground = pos == model.index
-            field.backgroundColor = .selectedContentBackgroundColor
-            field.textColor = pos == model.index ? .alternateSelectedControlTextColor : .labelColor
+            place(rows[i], height: 34, inset: 12)
+            rows[i].show(row, hint: model.identifierHint(row), selected: row.ID == model.selected)
         }
-        actions.stringValue = model.inspected == nil ? "↑ ↓ Select   Return: Inspect" : "⌘O: Open"
+        if model.rows.isEmpty && snapshot.History.Status.isEmpty {
+            detail.stringValue = search.stringValue.isEmpty ? "No meetings" : "No matches"
+        } else if let inspected = model.inspected {
+            detail.stringValue = "Meeting ID   " + inspected.ID
+        }
+        actions.stringValue = model.inspected == nil ? "↑↓ Navigate     Return Inspect" : "⌘O Open notes"
         if snapshot.Actions {
             if model.inspected != nil { actions.stringValue += "   ⌘R: Record this meeting" }
             actions.stringValue += snapshot.Pending ? "   ⌘P: Retry Prepare" : "   ⌘P: Prepare"
             actions.stringValue += "   ⌘K: Quick recording" + stop
         }
-        actions.stringValue += "   Esc: Dismiss"
+        actions.stringValue += "     Esc Dismiss"
+    }
+
+    static func fit(_ frame: NSRect, inside visible: NSRect?) -> NSRect {
+        guard let visible, frame.minY < visible.minY else { return frame }
+        var next = frame
+        next.origin.y = min(visible.minY, visible.maxY - frame.height)
+        return next
     }
 
     private func apply(_ effect: PickerModel.Effect?) {
@@ -225,7 +333,17 @@ final class Picker: NSPanel, NSWindowDelegate, NSTextFieldDelegate {
         super.sendEvent(event)
     }
 
+    func searchFieldDidEndSearching(_ sender: NSSearchField) {
+        // The native clear button can end a search without a text-change notification.
+        guard sender.stringValue.isEmpty, sender.isEnabled, snapshot != nil else { return }
+        updateFilter()
+    }
+
     func controlTextDidChange(_ notification: Notification) {
+        updateFilter()
+    }
+
+    private func updateFilter() {
         send(.init(Kind: "cancel"))
         model.filter(search.stringValue)
         render()

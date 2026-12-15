@@ -3,6 +3,16 @@ import Foundation
 struct PickerSnapshot: Decodable {
     struct Row: Decodable, Equatable {
         let ID, Label, Revision: String
+
+        // The full catalog separates schedule and title with two spaces.
+        // Keep exceptional labels (including unresolved reservations) intact.
+        var display: (title: String, date: String) {
+            guard let split = Label.range(of: "  "),
+                  Label.prefix(10).wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}/) != nil
+            else { return (Label, "") }
+            let title = String(Label[split.upperBound...])
+            return (title.isEmpty ? "Untitled meeting" : title, String(Label[..<split.lowerBound]))
+        }
     }
     struct History: Decodable {
         let Recent, Upcoming: [Row]?
@@ -85,6 +95,20 @@ struct PickerModel {
     }
 
     var index: Int { rows.firstIndex { $0.ID == selected } ?? 0 }
+    // Keep tied rows distinguishable even if the title is truncated.
+    func identifierHint(_ row: Row) -> String {
+        let peers = rows.filter { $0.ID != row.ID && $0.Label == row.Label }
+        guard !peers.isEmpty else { return "" }
+        let prefix = row.ID.prefix(8)
+        return peers.contains { $0.ID.prefix(8) == prefix } ? row.ID : String(prefix)
+    }
+
+    static let capacity = 8
+    var visibleRows: ArraySlice<Row> {
+        let start = max(0, min(rows.count - Self.capacity, index - Self.capacity / 2))
+        return rows[start...].prefix(Self.capacity)
+    }
+
     func group(_ row: Row) -> String {
         snapshot?.History.Upcoming?.contains(row) == true ? "Upcoming" : "History"
     }
