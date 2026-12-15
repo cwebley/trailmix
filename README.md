@@ -611,12 +611,19 @@ Retry replaces the current transcript in one step only after a complete replay. 
 
 [Deepgram's listed Pay as You Go rate](https://deepgram.com/pricing) for Nova-3 English streaming is about $0.58 per meeting hour with two continuously submitted tracks, before credits or taxes. Deepgram says [opting out of model improvement does not change listed Pay as You Go or Growth rates](https://developers.deepgram.com/changelog/2026/3/5). TrailMix reports submitted and uncertain audio durations for Deepgram, not an estimated bill. Published rates can change, and recap and Q&A costs are separate.
 
+## Agent guide
+
+Run `trailmix skill` for Markdown or `trailmix skill --json` for the same rules and operation records. Neither reads settings or meeting history, starts helpers, contacts providers or installs anything. Examples use synthetic arguments. A listed command does not grant permission to run it.
+
+Read the manifest from the binary you intend to use. Require `schema_version: 1` and `manifest_version: 1`. Match the operation key and check its effects before acting. The minimum CLI label is conservative: this build, not a claim about earlier releases. Labels such as `dev` need not be unique. If a version, effect or operation is unfamiliar or missing, stop and check the installed help. Regenerate after changing binaries. Breaking changes to operation semantics require a new manifest version.
+
 ## Scripting and output
 
 The Neovim companion drives the CLI, and scripts can do the same. Commands with machine-readable output print exactly one JSON object on stdout. Its first field is `schema_version`:
 
 | Command | Stdout |
 | --- | --- |
+| `skill --json` | `manifest_version`, `cli_version`, `rules` and `operations` with argv examples excluding the executable |
 | `status`, `stop`, `record`, `quick` | Recording status |
 | `start`, `toggle`, `open` | Recording status, or the meeting association when nothing is recording |
 | `meetings list [--since 7d] --json`, `meetings show ID --json` | Saved metadata under `meetings` or `meeting`, with `partial` and `issues` |

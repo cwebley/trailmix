@@ -15,7 +15,7 @@ func main() {
 		fmt.Println("trailmix", version)
 		return
 	}
-	if err := recorder.Run(os.Args[1:]); err != nil {
+	if err := recorder.RunVersion(os.Args[1:], version); err != nil {
 		fmt.Fprintln(os.Stderr, "trailmix:", err)
 		os.Exit(1)
 	}

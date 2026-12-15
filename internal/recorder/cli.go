@@ -22,10 +22,16 @@ import (
 
 const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
 
+  trailmix help                         Show command help
+  trailmix skill [--json]               Print the agent guide or versioned operation manifest
   trailmix auth                         Enter or replace the saved OpenAI API key
   trailmix auth status                  Show whether a key is saved
   trailmix auth logout                  Remove the saved key
-  trailmix auth deepgram [status | logout]  Manage the saved Deepgram API key
+  trailmix auth help                    Show credential help
+  trailmix auth deepgram                Enter or replace the saved Deepgram API key
+  trailmix auth deepgram status         Show whether a Deepgram key is saved
+  trailmix auth deepgram logout         Remove the saved Deepgram key
+  trailmix auth deepgram help           Show credential help
   trailmix devices                      List microphone IDs
   trailmix doctor [--json]              Check the installation, permissions, and settings
   trailmix quick                        Record an untitled meeting without opening an editor
@@ -49,12 +55,12 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix usage --since 30d [--json]   Filter by local meeting date, not attempt date
   trailmix title --meeting ID TITLE      Rename a stopped meeting's note and sidecars
   trailmix title --meeting ID --pending  Retry a saved automatic title without generating
-  trailmix config [show | set KEY VALUE] Configure notes, microphone, recap, and transcription.backend
+  trailmix config [show | set KEY VALUE]  Configure notes, microphone, recap, and transcription.backend
   trailmix status                       Show active or last recording as JSON
   trailmix status --tmux                Short recording label for a tmux status line
   trailmix stop                         Stop and finalize local tracks
   trailmix transcript [--meeting ID | --output DIR] [--json]  Read a meeting's transcript
-  trailmix transcript --meeting ID --export  Write the transcript beside its note
+  trailmix transcript --meeting ID --export [--json]  Write the transcript beside its note
   trailmix ask --meeting ID [--question TEXT]  Ask the configured assistant; otherwise reads JSON stdin
   trailmix answers --meeting ID          Read saved AI answers as JSON
   trailmix recap --meeting ID [--stdin | --latest]  Generate or read a saved meeting recap
@@ -62,6 +68,7 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix recap --meeting ID --status   Inspect background recap state without generating
   trailmix recap --meeting ID --enqueue  Queue or retry a background recap explicitly
   trailmix recap --meeting ID --cancel   Cancel the current background recap job
+  trailmix recap --meeting ID --recover REQUEST_ID  Revalidate a retained response without generation
   trailmix retry [--output DIR]          Retry transcription after stop using the original backend
   trailmix version                      Print the version
 
@@ -72,6 +79,14 @@ Credentials use $XDG_CONFIG_HOME/trailmix or ~/.config/trailmix on macOS and Lin
 `
 
 func Run(args []string) error {
+	return RunVersion(args, "dev")
+}
+
+// RunVersion passes the installed build label through to the agent guide.
+func RunVersion(args []string, version string) error {
+	if len(args) > 0 && args[0] == "skill" {
+		return skillCommand(args[1:], version)
+	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		fmt.Print(usage)
 		return nil
