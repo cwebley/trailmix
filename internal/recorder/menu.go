@@ -33,7 +33,7 @@ type Menu struct {
 	pendingNotice string
 }
 
-type menuRow struct{ ID, Label string }
+type menuRow struct{ ID, Label, Revision string }
 type menuHistory struct {
 	Recent, Upcoming []menuRow
 	Status           string
@@ -248,6 +248,10 @@ func (m *Menu) Open(id string) {
 // The full catalog inspects saved transcripts. Only read association metadata
 // here. Explicit open revalidates the note and ID before navigation.
 func menuMeetings(home string, now time.Time) menuHistory {
+	return browseMeetings(home, now, false)
+}
+
+func browseMeetings(home string, now time.Time, full bool) menuHistory {
 	records, conflicts, bad, err := associations(home)
 	if err != nil {
 		return menuHistory{Status: "History unavailable"}
@@ -296,10 +300,14 @@ func menuMeetings(home string, now time.Time) menuHistory {
 			at, _ = time.ParseInLocation(time.DateOnly, n.Date, time.Local)
 		}
 		title := []rune(projectAssociation(n, false).Title)
-		if len(title) > 48 {
+		if !full && len(title) > 48 {
 			title = append(title[:48], '…')
 		}
-		row := entry{at: at, row: menuRow{id, fmt.Sprintf("%s %s [%s]", label, string(title), id[:8])}}
+		row := entry{at: at, row: menuRow{ID: id, Label: fmt.Sprintf("%s %s [%s]", label, string(title), id[:8])}}
+		if full {
+			row.row.Label = label + "  " + string(title)
+			row.row.Revision = fmt.Sprintf("%x%x:%t", a.digest, a.prepDigest, future)
+		}
 		if future {
 			row.date, row.start = a.prep.Schedule.Date, a.prep.Schedule.Start
 			upcoming = append(upcoming, row)
@@ -315,7 +323,10 @@ func menuMeetings(home string, now time.Time) menuHistory {
 	})
 	rows := func(entries []entry) []menuRow {
 		var result []menuRow
-		for _, e := range entries[:min(3, len(entries))] {
+		if !full {
+			entries = entries[:min(3, len(entries))]
+		}
+		for _, e := range entries {
 			result = append(result, e.row)
 		}
 		return result

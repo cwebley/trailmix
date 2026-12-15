@@ -66,6 +66,24 @@ test-menu:
 	.build/trailmix-menu-checks
 	go test -race ./internal/recorder -run 'Test(Menu|Tmux|Observer|Brief)'
 
+# Source-only keyboard picker, independent of the status menu.
+.PHONY: launcher test-launcher
+launcher: bin/trailmix
+	mkdir -p .build/swift-cache
+	set -e; for arch in $(ARCHS); do \
+		goarch=$$arch; if [ $$arch = x86_64 ]; then goarch=amd64; fi; \
+		GOOS=darwin GOARCH=$$goarch CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=15.0 go build -trimpath -buildmode=c-archive -o .build/trailmix-launcher-$$arch.a ./cmd/launcher; \
+		xcrun swiftc -swift-version 6 -O -parse-as-library -target $$arch-apple-macosx15.0 -module-cache-path .build/swift-cache -import-objc-header .build/trailmix-launcher-$$arch.h native/PickerModel.swift native/Picker.swift .build/trailmix-launcher-$$arch.a -framework Security -o .build/trailmix-launcher-$$arch; \
+	done
+	lipo -create $(ARCHS:%=.build/trailmix-launcher-%) -output bin/trailmix-launcher
+	codesign --force --sign - bin/trailmix-launcher
+
+test-launcher:
+	mkdir -p .build/swift-cache
+	xcrun swiftc -swift-version 6 -parse-as-library -module-cache-path .build/swift-cache native/PickerModel.swift tests/PickerChecks.swift -o .build/trailmix-picker-checks
+	.build/trailmix-picker-checks
+	go test -race ./internal/recorder -run 'Test(Launcher|Panel|SkillContract)'
+
 # Installs a self-contained copy, so the checkout can move or be rebuilt.
 # Paths are quoted so a prefix with spaces cannot split into other targets.
 install: build
@@ -90,7 +108,7 @@ dist: clean
 clean:
 	rm -rf bin dist .build/trailmix-*
 
-test: build test-menu
+test: build test-menu test-launcher
 	go test -race ./...
 	$(CAPTURE) self-test
 	$(MAKE) test-neovim

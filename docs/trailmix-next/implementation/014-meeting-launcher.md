@@ -16,3 +16,9 @@ After 013, add an optional floating meeting picker. Select an item first and exp
 Use a fake activation transport and keyboard event harness. Race two activations, a slow launch, old protocol, wrong home, canceled filter, tied titles and reordered or damaged rows. Assert one panel, no hidden writes or recording and no dispatch on Escape. Simulate an active writer replacing the selected one. Assert no panel control requests, even on repeated keys. Test filtering and focus order without a live desktop.
 
 Disable activation and the panel independently. Leave menu, terminal picker, CLI and tmux available.
+
+## Local closeout
+
+Implemented the optional source-built AppKit picker and human-only `trailmix launcher`. A private per-user directory lock elects one listener. Both ends check peer UID. The only request is `raise.v1` with a digest of home identity, binaries and workspace environment. The client waits three seconds, the server allows two seconds for a request and UI acknowledgement. A failed acknowledgement leaves visibility uncertain. Return inspects actions. Command-O rechecks association revisions and delegates note validation to `open --meeting ID`. No panel control or preparation actions.
+
+Passed the universal launcher build, `make test-launcher test-menu`, `go test -race ./...` and diff checks. Tests use fixture sockets, synthetic metadata and keyboard events. No live desktop, editor, hotkey, capture or provider trial. Actual focus and external launch environments remain unqualified. Block CLI activation with `TRAILMIX_DISABLE_LAUNCHER=1` or quit and remove the optional picker. No meeting migration. PR 015 is the next gate for explicit meeting actions.

@@ -37,7 +37,7 @@ func TestMenuContention(t *testing.T) {
 	defer close(blocked)
 	opening, listing := make(chan string, 1), make(chan struct{})
 	m := &Menu{live: observer{now: time.Now}, read: func() briefStatus { return readBrief(p, pollDeadline) }, stop: func(id writerIdentity) controlResult { return exchangeControl(p.socket, &id, controlTimeout) },
-		history: menuHistory{Recent: []menuRow{{catalogID, "PRIVATE"}}},
+		history: menuHistory{Recent: []menuRow{{ID: catalogID, Label: "PRIVATE"}}},
 		open:    func(id string) error { opening <- id; <-blocked; return nil },
 		list:    func() menuHistory { close(listing); <-blocked; return menuHistory{} }}
 	m.Open(otherID)

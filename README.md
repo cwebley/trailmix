@@ -215,6 +215,16 @@ trailmix title --meeting MEETING_ID --pending
 
 Opening a historical note does not select a new name. Explicit recap generation or enqueueing may select one if the note is still eligible.
 
+### Optional macOS meeting launcher
+
+From source on macOS 15+, run `make launcher` to build the CLI and its adjacent `bin/trailmix-launcher`. Neither the installer nor the release archive includes this picker. Run `bin/trailmix launcher` to show it, even if the menu is hidden or not running. A second invocation raises the same panel and clears the filter. No global shortcut is installed.
+
+Type to filter upcoming preparations and history by date, title or full ID. Use Up and Down to select, Return to inspect actions and Command-O to open that exact note through the existing tmux workspace. Check the message in the panel if navigation fails. Recorder status is display-only. Browsing never prepares, records or stops. Escape or leaving the panel dismisses it. Command-Q quits the picker. It also exits after a minute hidden.
+
+Use the same shell environment each time. The existing TrailMix home must be yours and not group- or world-writable. Use a clean absolute path for `TRAILMIX_HOME`. The picker uses a private per-user socket under `/private/tmp`. Quit it before changing homes, tmux clients, settings roots or builds. The CLI waits up to three seconds for focus acknowledgement. Exit 0 has no output. On `launcher_unavailable`, check the visible panel before retrying. An empty catalog shows "No meetings" in the panel.
+
+Set `TRAILMIX_DISABLE_LAUNCHER=1` to block activation from that environment. To remove the panel, quit it and remove `bin/trailmix-launcher`. The menu, `meetings pick` and ordinary CLI commands work independently.
+
 ### Optional macOS menu bar observer
 
 From source on macOS 15+, `make menu` builds `bin/TrailMixMenu.app` and the adjacent CLI. It doesn't launch or install either. Use `make menu ARCHS="arm64 x86_64"` for a universal build. The ad-hoc signed menu isn't part of `make install` or the release archive.

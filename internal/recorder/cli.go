@@ -42,6 +42,7 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix toggle                       Start a meeting, or stop active capture
   trailmix open                         Open active or most recent meeting notes
   trailmix open --meeting ID            Open one saved note without recording
+  trailmix launcher                     Raise the optional macOS meeting picker without recording
   trailmix meetings pick                Print full ID only; terminal menu on stderr, cancel exits 1
   trailmix recap show ID [--json]       Print saved Markdown or JSON without generation
   trailmix recap apply ID               Restore in a managed buffer without saving or generating
@@ -93,6 +94,12 @@ func RunVersion(args []string, version string) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		fmt.Print(usage)
 		return nil
+	}
+	if args[0] == "launcher" {
+		if len(args) != 1 {
+			return errors.New("usage: trailmix launcher")
+		}
+		return activateLauncher()
 	}
 	if args[0] == "auth" {
 		return auth.Run(args[1:])

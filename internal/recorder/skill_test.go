@@ -51,7 +51,7 @@ func TestSkillContract(t *testing.T) {
 		"metadata_read content_read local_mutation":    "status recap.status recap.cancel",
 		"content_read":                                 "transcript transcript.output recap.show",
 		"content_read local_mutation":                  "new title title.pending transcript.current transcript.export answers recap.latest recap.recover",
-		"content_read local_mutation local_navigation": "open open.meeting recap.apply",
+		"content_read local_mutation local_navigation": "launcher open open.meeting recap.apply",
 		"recording_control local_mutation":             "record",
 		paid:                                           "retry ask.question ask.stdin recap.generate recap.stdin recap.auto recap.enqueue",
 		paid + " recording_control":                    "quick record.transcribe stop stop.targeted toggle.stop",
@@ -73,7 +73,7 @@ func TestSkillContract(t *testing.T) {
 			t.Fatalf("unreviewed or incomplete operation: %+v", op)
 		}
 		delete(expected, op.Key)
-		if (op.Example[0] == "toggle" || op.Key == "meetings.pick" || strings.HasSuffix(op.Key, ".save")) != op.HumanOnly {
+		if (op.Example[0] == "toggle" || op.Key == "meetings.pick" || op.Key == "launcher" || strings.HasSuffix(op.Key, ".save")) != op.HumanOnly {
 			t.Fatal(op.Key)
 		}
 	}
@@ -198,7 +198,7 @@ func TestSkillExamples(t *testing.T) {
 		return string(out)
 	}
 	// No terminal, keys, meetings or recordings. Exercise refusals before any provider work.
-	for _, key := range strings.Fields("auth.openai.save auth.deepgram.save meetings.pick open open.meeting title title.pending transcript.current retry answers recap.generate recap.stdin recap.auto recap.enqueue recap.cancel recap.recover recap.apply start.prepared") {
+	for _, key := range strings.Fields("auth.openai.save auth.deepgram.save meetings.pick launcher open open.meeting title title.pending transcript.current retry answers recap.generate recap.stdin recap.auto recap.enqueue recap.cancel recap.recover recap.apply start.prepared") {
 		run(key, false)
 	}
 	for _, key := range strings.Fields("help version skill auth.openai.help auth.deepgram.help auth.openai.status auth.deepgram.status auth.openai.logout auth.deepgram.logout config.show config.set status.tmux meetings.list usage.since") {
