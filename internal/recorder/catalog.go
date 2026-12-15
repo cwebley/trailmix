@@ -21,14 +21,15 @@ type catalogState struct {
 }
 
 type catalogItem struct {
-	ID            string       `json:"id"`
-	Date          string       `json:"date,omitempty"`
-	Title         string       `json:"title,omitempty"`
-	Note          string       `json:"note"`
-	Recording     string       `json:"recording"`
-	Capture       catalogState `json:"capture"`
-	Transcription catalogState `json:"transcription"`
-	Recap         string       `json:"recap"`
+	Coverage      *coverageAssessment `json:"coverage,omitempty"`
+	ID            string              `json:"id"`
+	Date          string              `json:"date,omitempty"`
+	Title         string              `json:"title,omitempty"`
+	Note          string              `json:"note"`
+	Recording     string              `json:"recording"`
+	Capture       catalogState        `json:"capture"`
+	Transcription catalogState        `json:"transcription"`
+	Recap         string              `json:"recap"`
 }
 
 type catalogIssue struct {
@@ -115,6 +116,7 @@ func associations(root catalogDir) (map[string]association, map[string]bool, int
 
 type catalogQuery struct {
 	home, id, first, last string
+	coverage              bool
 	// Test barriers at the two atomic publication boundaries.
 	beforeRecheck, afterOriginal func()
 }
@@ -133,7 +135,11 @@ func (q catalogQuery) inspect(a association) (catalogItem, string) {
 			item.Note = "present"
 		}
 	}
-	if n.Directory != "" {
+	if q.coverage && n.Directory != "" {
+		q.inspectCoverage(&item, n.Directory)
+	} else if q.coverage {
+		item.Coverage = &coverageAssessment{Problem: "unavailable"}
+	} else if n.Directory != "" {
 		item.inspectRecording(n.Directory, q.afterOriginal)
 	}
 	if q.beforeRecheck != nil {
@@ -215,6 +221,17 @@ func (q catalogQuery) discover() (catalogReport, error) {
 			}
 			issue(id, code)
 			continue
+		}
+		if c := item.Coverage; c != nil {
+			if c.Problem != "" {
+				issue(id, "coverage_"+c.Problem)
+			} else {
+				for _, t := range c.Tracks {
+					if t.State == "unknown" || t.State == "missing" || t.UnknownBounds > 0 || t.Last == nil {
+						issue(id, "coverage_"+t.Name+"_partial")
+					}
+				}
+			}
 		}
 		if item.Date == "" {
 			issue(id, "undated")
@@ -403,7 +420,8 @@ func parseCatalog(home string, args []string, now time.Time) (catalogQuery, bool
 			return q, false, errors.New("invalid_window")
 		}
 		q.first, q.last = first.Format(time.DateOnly), today.Format(time.DateOnly)
-	case len(args) == 2 && args[0] == "show":
+	case (len(args) == 2 || len(args) == 3 && args[2] == "--coverage") && args[0] == "show":
+		q.coverage = len(args) == 3
 		if !meeting.ValidID(args[1]) {
 			return q, false, errors.New("invalid_id")
 		}
@@ -447,6 +465,9 @@ func meetingsCommand(home string, args []string) error {
 		fmt.Println()
 		if report.Meeting != nil {
 			fmt.Printf("capture_source=%s transcription_source=%s recap=%s\n", i.Capture.Source, i.Transcription.Source, i.Recap)
+			if i.Coverage != nil {
+				i.Coverage.print()
+			}
 		}
 	}
 	for _, issue := range report.Issues {

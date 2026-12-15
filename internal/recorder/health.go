@@ -12,6 +12,7 @@ import (
 // transcribed successfully even when recording ended unexpectedly. Times are
 // observed buffer boundaries, not claims that every sample before them exists.
 type captureHealth struct {
+	Discontinuities     map[string]int                 `json:"discontinuities,omitempty"`
 	State               string                         `json:"state"`
 	Error               string                         `json:"error,omitempty"`
 	LastCapturedSeconds *float64                       `json:"last_captured_seconds,omitempty"`
@@ -78,6 +79,23 @@ func (o captureOrigin) capturedAt(seconds float64) *time.Time {
 	}
 	at := origin.UTC().Add(time.Duration(seconds * float64(time.Second)))
 	return &at
+}
+
+// Project native counters only on read. Retained assistant snapshots need
+// them for recovery, but the recorder already saves them on the raw tracks.
+func coverageHealthFor(s status) *captureHealth {
+	h := captureHealthFor(s)
+	counts := make(map[string]int)
+	for _, name := range []string{"microphone", "system"} {
+		if n := max(h.Discontinuities[name], s.Tracks[name].Gaps); n > 0 {
+			counts[name] = n
+		}
+	}
+	if len(counts) == 0 {
+		counts = nil
+	}
+	h.Discontinuities = counts
+	return h
 }
 
 func captureHealthFor(s status) *captureHealth {

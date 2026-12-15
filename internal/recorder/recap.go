@@ -618,7 +618,7 @@ func recapTranscript(dir, id string) (transcriptSnapshot, error) {
 	if saved.MeetingID != id {
 		return snapshot, errors.New("session meeting identity mismatch")
 	}
-	return transcriptSnapshot{MeetingID: id, Passages: []transcription.Passage{}, Capture: captureHealthFor(saved), Transcription: transcription.Status{MeetingID: id, State: "unavailable"}}, nil
+	return transcriptSnapshot{MeetingID: id, Passages: []transcription.Passage{}, Capture: coverageHealthFor(saved), Transcription: transcription.Status{MeetingID: id, State: "unavailable"}}, nil
 }
 
 var recapHeading = regexp.MustCompile(`(?m)^\s*(?:#{1,6}(?:\s|$)|[=-]+\s*$|(?i:<h[1-6]\b))`)
@@ -704,12 +704,13 @@ func recapBalancedFences(text string) bool {
 }
 
 func recapCoverage(snapshot transcriptSnapshot) string {
+	assessment := assessCoverage(snapshot.Capture, snapshot.Transcription)
 	var warnings []string
 	if snapshot.Capture == nil {
 		warnings = append(warnings, "Capture health is unavailable; recording coverage is unknown.")
 	} else {
 		h := snapshot.Capture
-		unhealthy := h.State != "stopped" || h.Error != "" || len(h.Warnings) > 0
+		unhealthy := assessment.CaptureWarning
 		if unhealthy {
 			warnings = append(warnings, "Capture ended with missing or uncertain coverage. Saved capture state: "+recapCoverageText(h.State)+".")
 			if h.Error != "" {
@@ -725,14 +726,12 @@ func recapCoverage(snapshot transcriptSnapshot) string {
 			warnings = append(warnings, "Last observed audio boundary: "+timestamp(*h.LastCapturedSeconds)+". This is not evidence that the conversation ended there.")
 		}
 	}
-	incomplete := snapshot.Transcription.State != "complete" || len(snapshot.Passages) == 0
-	for _, name := range []string{"microphone", "system"} {
-		track, ok := snapshot.Transcription.Tracks[name]
-		if !ok || track.State != "complete" || track.Error != "" || len(track.Pending) > 0 || len(track.Provisional) > 0 {
-			incomplete = true
+	for _, track := range assessment.Tracks {
+		if detail := track.summary(); detail != "" {
+			warnings = append(warnings, detail)
 		}
 	}
-	if incomplete {
+	if assessment.Incomplete || len(snapshot.Passages) == 0 {
 		warnings = append(warnings, "Transcription coverage is incomplete or unavailable; this recap uses only the supplied finalized passages and notes.")
 	}
 	if len(warnings) == 0 {

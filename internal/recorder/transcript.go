@@ -76,7 +76,7 @@ func readTranscript(dir, expectedID string) (transcriptSnapshot, error) {
 	if active(session.State) && captureWriterGone(dir) {
 		interruptStatus(&session)
 	}
-	result.Capture = captureHealthFor(session)
+	result.Capture = coverageHealthFor(session)
 	// A final session can retain a persistence error newer than status.json.
 	if session.Transcription != nil && session.Transcription.UpdatedAt.After(state.UpdatedAt) {
 		if session.Transcription.MeetingID != "" && session.Transcription.MeetingID != id {

@@ -314,6 +314,13 @@ func TestCatalogCLI(t *testing.T) {
 	if show.Partial || *show.Meeting != (*r.Meetings)[0] || show.Meeting.Transcription.Source != "recovered" {
 		t.Fatal(got)
 	}
+	if got := run(0, "", "show", catalogID, "--coverage", "--json"); !strings.Contains(got, `"coverage":`) || !strings.Contains(got, "coverage_system_partial") {
+		t.Fatal(got)
+	}
+	if got := run(0, "", "show", catalogID, "--coverage"); !strings.Contains(got, "system: missing") {
+		t.Fatal(got)
+	}
+	run(1, "trailmix: invalid_arguments\n", "list", "--coverage")
 	run(0, "", "list", "--since", "7d", "--json")
 	if got := run(0, "", "show", catalogID); !strings.Contains(got, "capture_source=session.capture transcription_source=recovered recap=candidate") {
 		t.Fatal(got)

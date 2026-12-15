@@ -33,7 +33,7 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix toggle                       Start a meeting, or stop active capture
   trailmix open                         Open active or most recent meeting notes
   trailmix meetings list [--since 7d] [--json]  List saved metadata (local calendar days)
-  trailmix meetings show ID [--json]    Inspect saved metadata by full meeting ID
+  trailmix meetings show ID [--coverage] [--json]  Inspect saved metadata by full meeting ID
   trailmix title --meeting ID TITLE      Rename a stopped meeting's note and sidecars
   trailmix title --meeting ID --pending  Retry a saved automatic title without generating
   trailmix config [show | set KEY VALUE] Configure notes, microphone, recap, and transcription.backend

@@ -100,6 +100,7 @@ TrailMix prefers the invoking tmux client's best available identity, captured be
 trailmix meetings list
 trailmix meetings list --since 7d --json
 trailmix meetings show aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --json
+trailmix meetings show aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --coverage --json
 ```
 
 Replace the example ID with the full 32-character hex ID from the list. Titles can repeat. Omit `--json` for text. The list uses saved meeting dates, newest first, then ID. `--since 7d` includes today and the previous six local calendar dates. Undated entries appear last with an issue.
@@ -107,6 +108,8 @@ Replace the example ID with the full 32-character hex ID from the list. Titles c
 Both commands read local metadata only. They don't open notes, check editors, contact providers, take locks or repair history. They list meeting associations, not capture-only recordings. A present note hasn't had its marker checked. A recap `candidate` means a file exists, not that it can be restored.
 
 Capture and transcription describe saved state, not live activity. Capture can fail even when transcription of the saved audio completed. A published retry takes precedence over the original status. An association without a recording path has an unknown recording history.
+
+Add `--coverage` before optional `--json` to inspect saved status counters, not transcript accuracy or the contents of passage files. Check `meeting.coverage.problem` first. Missing or changing metadata can leave coverage unknown. Each track reports textless finals separately within its final count. Provisional text is not evidence. Pending ranges use capture seconds, including the start and excluding the end. Overlaps count once per track. Don't add the two tracks to estimate elapsed time. An unprocessed suffix is unsubmitted. Other unfinalized audio need not be silence. Uncertain submission time has no known position. A capture discontinuity counts a clock jump, not a measured duration of lost audio.
 
 Check `partial` and `issues` even on exit 0. A damaged entry need not hide the rest of the list. If the selected association is missing, invalid, ambiguous or changed during inspection, `show` exits 1 with a code on stderr and no stdout. For `state_changed`, read again before using the result.
 

@@ -289,16 +289,17 @@ func questionPrompt(input askInput, snapshot transcriptSnapshot, citations citat
 		selectionRefs = append(selectionRefs, citations.byStableID[id])
 	}
 	context := struct {
-		Question            string         `json:"question"`
-		Selection           string         `json:"selected_text,omitempty"`
-		SelectionSource     string         `json:"selection_source,omitempty"`
-		SelectionPassageIDs []string       `json:"selection_passage_ids,omitempty"`
-		Notes               string         `json:"notes_snapshot"`
-		MeetingID           string         `json:"meeting_id"`
-		State               string         `json:"transcription_state"`
-		Capture             *captureHealth `json:"capture,omitempty"`
-		Passages            []evidence     `json:"finalized_passages"`
-	}{input.Question, input.Selection, input.SelectionSource, selectionRefs, *input.Notes, snapshot.MeetingID, snapshot.Transcription.State, snapshot.Capture, passages}
+		Question            string             `json:"question"`
+		Selection           string             `json:"selected_text,omitempty"`
+		SelectionSource     string             `json:"selection_source,omitempty"`
+		SelectionPassageIDs []string           `json:"selection_passage_ids,omitempty"`
+		Notes               string             `json:"notes_snapshot"`
+		MeetingID           string             `json:"meeting_id"`
+		State               string             `json:"transcription_state"`
+		Coverage            coverageAssessment `json:"coverage"`
+		Capture             *captureHealth     `json:"capture,omitempty"`
+		Passages            []evidence         `json:"finalized_passages"`
+	}{input.Question, input.Selection, input.SelectionSource, selectionRefs, *input.Notes, snapshot.MeetingID, snapshot.Transcription.State, assessCoverage(snapshot.Capture, snapshot.Transcription), snapshot.Capture, passages}
 	data, err := json.Marshal(context)
 	if err != nil {
 		return "", err
