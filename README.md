@@ -103,7 +103,7 @@ trailmix meetings upcoming --json
 trailmix meetings reschedule aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --date 2026-10-14 --json
 ```
 
-`new` and `meetings reschedule` write local files. Neither command launches an editor, starts recording, contacts a provider or changes a calendar. Use the returned Markdown path to edit the note. The existing `start` and `open` commands don't select prepared meetings.
+`new` and `meetings reschedule` write local files. Neither command launches an editor, starts recording, contacts a provider or changes a calendar. Use the returned Markdown path to edit the note. Plain `start`, `toggle` and `open` never choose an unrecorded prepared meeting. Use `start --meeting ID` to record it.
 
 Without a date, the note goes in today's folder and stays unscheduled. Otherwise TrailMix uses the initial scheduled date for the folder and template. A custom template keeps its heading. Without one, the title becomes the heading. A missing time expands to empty text. Use a regular local template and notes directory without symlinks. Optional UTF-8 agenda input, up to 1 MiB, goes in the note, not the catalog.
 
@@ -112,6 +112,21 @@ Use ISO dates or `today` and `tomorrow` in the specified zone, defaulting to the
 `meetings upcoming` only reads metadata. It shows date-only meetings through their scheduled day and timed meetings until their start. It sorts by scheduled date, then local start label and ID. Use `meetings list` to include unscheduled notes. Its date stays the original folder date.
 
 For automation, pass a fresh random 32-character lowercase hex ID with `new --request-id` after the title. This becomes the meeting ID. Both writes print the ID and requested schedule to stderr before applying. After interruption or `preparation_busy`, retry creation with that ID, the same title, resolved schedule and agenda. A completed request returns the current schedule. A pending request requires the original settings and template. If the note differs, TrailMix leaves it alone and reports `preparation_pending`. Preserve the note and the private `prepared/` directory together. Don't use older writers with this home.
+
+### Record a prepared meeting
+
+Use the full ID from `new` or `meetings list`. Save the note first and keep its single identity marker intact. For example, to start an early call:
+
+```sh
+trailmix start --meeting aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+trailmix status
+```
+
+This records both audio tracks, writes local evidence and opens the original note. The schedule doesn't set the capture clock or move the file. Hosted transcription sends audio to the configured provider. Add `--backend deepgram` or `--backend openai` to override it for this recording. After stop, automatic recap can send notes and transcript content to your assistant. Both services may charge. Get approval before starting.
+
+Only `recording` confirms capture. Repeating the same active ID returns status without opening another editor. Use `open` for navigation. A different active recording, low-level capture or an active backend override request conflicts. If startup times out or navigation fails, check `trailmix status` and compare the meeting ID before using `open` or `stop`. Never retry with `toggle`.
+
+Each ID gets one recording attempt. Reservation removes it from upcoming meetings and prevents rescheduling. If launch fails, check `meetings show ID` as well as status. An `unresolved` reservation blocks another attempt even if the recorder appears idle. Preserve the note and private home for recovery. Don't delete a reservation or use an older binary to bypass it.
 
 ### Find a saved meeting
 

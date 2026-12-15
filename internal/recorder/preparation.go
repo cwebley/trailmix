@@ -19,6 +19,7 @@ import (
 )
 
 type preparation struct {
+	Attempt   string    `json:"attempt,omitempty"`
 	Version   int       `json:"version"`
 	Intent    string    `json:"intent"`
 	ID        string    `json:"id"`
@@ -39,7 +40,9 @@ func (p *preparation) decode(data []byte) bool {
 	_, dateErr := time.Parse(time.DateOnly, p.Date)
 	_, r := hex.DecodeString(p.Request)
 	_, m := hex.DecodeString(p.Markdown)
-	if err != nil || !bytes.Equal(data, canonical) || p.Version != 1 || (p.Intent != "prepared" && p.Intent != "pending") {
+	original := p.Version == 1 && p.Attempt == "" && (p.Intent == "prepared" || p.Intent == "pending")
+	reserved := p.Version == 2 && p.Intent == "reserved" && meeting.ValidID(p.Attempt) && strings.ToLower(p.Attempt) == p.Attempt
+	if err != nil || !bytes.Equal(data, canonical) || !(original || reserved) {
 		return false
 	}
 	if !meeting.ValidID(p.ID) || strings.ToLower(p.ID) != p.ID || p.CreatedAt.IsZero() || dateErr != nil || !validTitle(p.Title) {
@@ -189,6 +192,9 @@ func (q prepareRequest) apply(home string) (preparation, error) {
 		}
 		p = *a.prep
 		if q.reschedule {
+			if p.Intent == "reserved" {
+				return p, errReserved
+			}
 			p.Schedule = q.schedule
 			data, err := json.Marshal(p)
 			if err != nil || len(data) > 64<<10 {
@@ -199,7 +205,10 @@ func (q prepareRequest) apply(home string) (preparation, error) {
 		if p.Request != q.fingerprint() {
 			return p, errors.New("request_conflict")
 		}
-		if p.Intent == "prepared" {
+		if p.Intent == "prepared" || p.Intent == "reserved" {
+			// A recorded meeting may have been retitled. Return the current
+			// association without replacing the original reservation.
+			p.Path = a.note.Path
 			return p, nil
 		}
 	} else if q.reschedule {

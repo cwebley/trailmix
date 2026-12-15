@@ -64,6 +64,9 @@ func launch(p paths, output, mic string) (status, error) {
 		return status{}, err
 	}
 	args := []string{"_record", "--output", output, "--mic", mic, fmt.Sprintf("--transcribe=%t", p.transcribe), "--max-duration", p.maxDuration.String(), "--meeting-id", p.meetingID}
+	if p.reservation != "" {
+		args = append(args, "--reservation", p.reservation)
+	}
 	if p.backend != "" {
 		args = append(args, "--backend", p.backend)
 	}

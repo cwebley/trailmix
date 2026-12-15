@@ -28,7 +28,8 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix auth deepgram [status | logout]  Manage the saved Deepgram API key
   trailmix devices                      List microphone IDs
   trailmix doctor [--json]              Check the installation, permissions, and settings
-  trailmix start [--backend openai|deepgram]  Record with transcription and open new meeting notes
+  trailmix start [--meeting ID] [--backend openai|deepgram]  Record a new or prepared meeting
+                                        Hosted transcription and automatic recap may incur charges
   trailmix record [--mic ID] [--output DIR] [--transcribe [--backend openai|deepgram]] [--max-duration 3h]  Low-level background capture
   trailmix toggle                       Start a meeting, or stop active capture
   trailmix open                         Open active or most recent meeting notes
@@ -99,7 +100,7 @@ func Run(args []string) error {
 		return err
 	}
 	switch args[0] {
-	case "start", "record", "toggle", "open", "stop", "title":
+	case "record", "toggle", "open", "stop", "title":
 		guard, err := lifecycleLock(p)
 		if err != nil {
 			return err
@@ -121,18 +122,28 @@ func Run(args []string) error {
 		return runAnswers(p, args[0], args[1:])
 	case "start":
 		flags := flag.NewFlagSet("start", flag.ContinueOnError)
-		backend := flags.String("backend", "", "transcription backend: openai or deepgram")
+		flags.Func("meeting", "full prepared meeting ID", func(id string) error {
+			if p.meetingID != "" || !validPreparedID(id) {
+				return errors.New("invalid_id")
+			}
+			p.meetingID = id
+			return nil
+		})
+		flags.Func("backend", "transcription backend: openai or deepgram", p.selectBackend)
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 0 {
-			return errors.New("usage: trailmix start [--backend openai|deepgram]")
+			return errors.New("usage: trailmix start [--meeting ID] [--backend openai|deepgram]")
 		}
-		if flags.NFlag() != 0 {
-			if err := p.selectBackend(*backend); err != nil {
-				return err
-			}
+		if p.meetingID != "" {
+			return startPrepared(p)
 		}
+		guard, err := lifecycleLock(p)
+		if err != nil {
+			return err
+		}
+		defer guard.Close()
 		return workspace(p, "start")
 	case "toggle", "open":
 		if len(args) != 1 {
@@ -190,6 +201,7 @@ func recordCommand(p paths, args []string) error {
 	flags.DurationVar(&p.maxDuration, "max-duration", defaultMaxDuration, "stop automatically after this long")
 	if args[0] == "_record" {
 		flags.StringVar(&p.meetingID, "meeting-id", "", "internal meeting association")
+		flags.StringVar(&p.reservation, "reservation", "", "prepared start digest")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return err

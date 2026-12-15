@@ -365,7 +365,8 @@ func TestTranscriptionFailureDoesNotStopNativeRecording(t *testing.T) {
 	go func() { done <- serve(p, "", "") }()
 	t.Cleanup(func() { _, _ = request(p.socket, "stop") })
 	active := awaitStatus(t, p, func(s status) bool {
-		return s.State == "recording" && s.Transcription != nil && s.Transcription.State == "degraded"
+		// The started event can precede both tracks' first progress event.
+		return s.State == "recording" && len(s.Tracks) > 0 && s.Transcription != nil && s.Transcription.State == "degraded"
 	})
 	if active.Error != "" || len(active.Tracks) != 2 {
 		t.Fatalf("provider failure stopped capture: %+v", active)

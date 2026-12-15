@@ -63,12 +63,12 @@ type status struct {
 }
 
 type paths struct {
-	home, socket, helper string
-	transcribe           bool
-	backend              string
-	backendExplicit      bool
-	meetingID            string
-	maxDuration          time.Duration
+	home, socket, helper   string
+	transcribe             bool
+	backend                string
+	backendExplicit        bool
+	meetingID, reservation string
+	maxDuration            time.Duration
 }
 
 // Recordings stop on their own so a forgotten session cannot run overnight.
@@ -170,6 +170,24 @@ func serveWithRecordingWriter(p paths, output, mic string, write func(string, an
 		return err
 	}
 	defer guard.Close()
+	var prepared *preparation
+	if p.reservation != "" {
+		if output != "" || !p.transcribe {
+			return stateChanged
+		}
+		prepared, err = p.claimPrepared()
+		if err != nil {
+			return err
+		}
+		output = prepared.recordingDir(p.home)
+	} else if p.meetingID != "" {
+		if !meeting.ValidID(p.meetingID) {
+			return errors.New("invalid meeting ID")
+		}
+		if _, err := os.Lstat(filepath.Join(p.home, "prepared", p.meetingID+".json")); !errors.Is(err, os.ErrNotExist) {
+			return errReserved
+		}
+	}
 	if output == "" {
 		root := filepath.Join(p.home, "recordings")
 		if err := os.MkdirAll(root, 0700); err != nil {
@@ -199,15 +217,20 @@ func serveWithRecordingWriter(p paths, output, mic string, write func(string, an
 		indicator: indicator,
 	}
 	if p.meetingID != "" {
-		note, err := readMeeting(p, p.meetingID)
+		var note meetingNote
+		if prepared != nil {
+			note, err = p.attachPrepared(*prepared, s.status.StartedAt.Local())
+		} else {
+			note, err = readMeeting(p, p.meetingID)
+			if err == nil {
+				note.Directory = output
+				err = saveMeeting(p, note)
+			}
+		}
 		if err != nil {
 			return err
 		}
-		note.Directory = output
 		s.status.Note = &note
-		if err := saveMeeting(p, note); err != nil {
-			return err
-		}
 		if err := meeting.WriteJSON(filepath.Join(p.home, "latest-meeting.json"), note); err != nil {
 			return err
 		}

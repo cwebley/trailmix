@@ -204,6 +204,41 @@ func checkMicrophone(p paths, mic string) error {
 	return fmt.Errorf("pinned microphone %q is unavailable; use trailmix devices or clear the microphone setting", mic)
 }
 
+func workspacePreflight(p paths) (settings.Settings, *navigation.Navigator, error) {
+	cfg, err := settings.Read()
+	if err != nil {
+		return cfg, nil, err
+	}
+	nav, err := navigation.Preflight(p.home, cfg.Terminal)
+	if err != nil {
+		return cfg, nil, err
+	}
+	if info, err := os.Stat(p.helper); err != nil || info.IsDir() || info.Mode()&0111 == 0 {
+		return cfg, nil, errors.New("capture helper is unavailable; run make build")
+	}
+	if err := checkMicrophone(p, cfg.Microphone); err != nil {
+		return cfg, nil, err
+	}
+	return cfg, nav, nil
+}
+
+func awaitCapture(p paths, s status) (status, error) {
+	var err error
+	// A socket can be available before capture permissions and setup finish.
+	deadline := time.Now().Add(15 * time.Second)
+	for s.MeetingID == p.meetingID && s.State == "starting" && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+		s, err = request(p.socket, "status")
+		if unavailable(err) {
+			s, err = lastStatus(p)
+		}
+		if err != nil {
+			return s, err
+		}
+	}
+	return s, nil
+}
+
 func workspace(p paths, command string) error {
 	s, err := recorderState(p)
 	if err != nil {
@@ -240,18 +275,8 @@ func workspace(p paths, command string) error {
 		}
 		return openNote(p, note, nil)
 	}
-	cfg, err := settings.Read()
+	cfg, nav, err := workspacePreflight(p)
 	if err != nil {
-		return err
-	}
-	nav, err := navigation.Preflight(p.home, cfg.Terminal)
-	if err != nil {
-		return err
-	}
-	if info, err := os.Stat(p.helper); err != nil || info.IsDir() || info.Mode()&0111 == 0 {
-		return errors.New("capture helper is unavailable; run make build")
-	}
-	if err := checkMicrophone(p, cfg.Microphone); err != nil {
 		return err
 	}
 	note, err := newNote(p, cfg, time.Now())
@@ -266,17 +291,9 @@ func workspace(p paths, command string) error {
 	if err != nil {
 		return fmt.Errorf("%w; note retained at %s; check trailmix status before retrying", err, note.Path)
 	}
-	// A socket can be available before capture permissions and setup finish.
-	deadline := time.Now().Add(15 * time.Second)
-	for s.State == "starting" && time.Now().Before(deadline) {
-		time.Sleep(100 * time.Millisecond)
-		s, err = request(p.socket, "status")
-		if unavailable(err) {
-			s, err = lastStatus(p)
-		}
-		if err != nil {
-			return fmt.Errorf("capture startup uncertain: %w; note: %s; use trailmix status/stop", err, note.Path)
-		}
+	s, err = awaitCapture(p, s)
+	if err != nil {
+		return fmt.Errorf("capture startup uncertain: %w; note: %s; use trailmix status/stop", err, note.Path)
 	}
 	if s.MeetingID != note.ID {
 		return errors.New("recorder identity changed during start; refusing to associate another recording")
@@ -288,10 +305,25 @@ func workspace(p paths, command string) error {
 	if err := printStatus(s); err != nil {
 		return err
 	}
-	if err := nav.Open(note.Target); err != nil {
+	if err := navigate(p, nav, note); err != nil {
 		return navigationError(note, &s, err)
 	}
 	return nil
+}
+
+// Prepared starts release workspace.lock before editor work. Serialize
+// editor creation with explicit open and ordinary repeated starts, but never
+// queue another lifecycle command behind that work.
+func navigate(p paths, nav *navigation.Navigator, note meetingNote) error {
+	dir, err := os.Open(p.home)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return errors.New("meeting navigation busy")
+	}
+	return nav.Open(note.Target)
 }
 
 func openNote(p paths, note meetingNote, s *status) error {
@@ -304,7 +336,7 @@ func openNote(p paths, note meetingNote, s *status) error {
 		nav, err = navigation.Preflight(p.home, cfg.Terminal)
 	}
 	if err == nil {
-		err = nav.Open(note.Target)
+		err = navigate(p, nav, note)
 	}
 	if err != nil {
 		return navigationError(note, s, err)

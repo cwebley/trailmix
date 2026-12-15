@@ -74,10 +74,11 @@ func validAssociation(n meetingNote) bool {
 }
 
 type association struct {
-	prep    *preparation
-	note    meetingNote
-	digest  [sha256.Size]byte
-	problem string
+	prep       *preparation
+	note       meetingNote
+	digest     [sha256.Size]byte
+	prepDigest [sha256.Size]byte // Second file of a merged recording association.
+	problem    string
 }
 
 // Index payload claims as well as filenames. Even show must not select a
@@ -129,10 +130,19 @@ func associations(home string) (map[string]association, map[string]bool, int, er
 			if problem == "" && (n.ID != id || !validAssociation(n)) {
 				problem = "invalid_association"
 			}
+			// A reservation and its writer's exact directory form one
+			// association. Later title changes can move the Markdown.
+			if prior, exists := records[id]; exists && problem == "" && prep != nil && prep.Intent == "reserved" &&
+				prior.problem == "" && prior.note.Directory == prep.recordingDir(home) && prior.note.Date == prep.Date {
+				prior.prep = prep
+				prior.prepDigest = sha256.Sum256(data)
+				records[id] = prior
+				continue
+			}
 			if _, exists := records[id]; exists {
 				conflicts[id] = true
 			}
-			records[id] = association{prep, n, sha256.Sum256(data), problem}
+			records[id] = association{prep: prep, note: n, digest: sha256.Sum256(data), problem: problem}
 		}
 	}
 	return records, conflicts, badNames, nil
@@ -148,14 +158,20 @@ type catalogQuery struct {
 
 func (q catalogQuery) inspect(a association) (catalogItem, string) {
 	n := a.note
-	item := projectAssociation(n, a.prep != nil)
+	item := projectAssociation(n, a.prep != nil && a.prep.Intent == "prepared")
 	folder := "meetings"
 	if a.prep != nil {
-		folder = "prepared"
+		if n.Directory == "" {
+			folder = "prepared"
+			if a.prep.Intent == "reserved" {
+				item.Recording = "unresolved"
+			} else {
+				item.Transcription.State = "not_applicable"
+				item.Recap = "not_applicable"
+			}
+		}
 		item.CreatedAt = a.prep.CreatedAt.Format(time.RFC3339Nano)
 		item.Schedule = &a.prep.Schedule
-		item.Transcription.State = "not_applicable"
-		item.Recap = "not_applicable"
 	}
 	if n.Path != "" {
 		dir, problem := openCatalogDir(filepath.Dir(n.Path))
@@ -186,6 +202,29 @@ func (q catalogQuery) inspect(a association) (catalogItem, string) {
 	current, problem := root.read(n.ID+".json", 64<<10)
 	if problem != "" || sha256.Sum256(current) != a.digest {
 		return catalogItem{}, "state_changed"
+	}
+	if a.prep != nil && a.prep.Intent == "reserved" {
+		// Recheck the other half without rescanning the entire catalog.
+		if n.Directory == "" {
+			other, problem := openCatalogDir(filepath.Join(q.home, "meetings"))
+			if problem == "" {
+				_, problem = other.regular(n.ID + ".json")
+				other.Close()
+			}
+			if problem != "missing" {
+				return catalogItem{}, "state_changed"
+			}
+		} else {
+			other, problem := openCatalogDir(filepath.Join(q.home, "prepared"))
+			if problem != "" {
+				return catalogItem{}, "state_changed"
+			}
+			defer other.Close()
+			data, problem := other.read(n.ID+".json", 64<<10)
+			if problem != "" || sha256.Sum256(data) != a.prepDigest {
+				return catalogItem{}, "state_changed"
+			}
+		}
 	}
 	return item, ""
 }
@@ -233,7 +272,7 @@ func (q catalogQuery) discover() (catalogReport, error) {
 		var item catalogItem
 		if code == "" {
 			if !q.upcoming.IsZero() {
-				if a.prep == nil {
+				if a.prep == nil || a.prep.Intent != "prepared" {
 					continue
 				}
 				include, problem := a.prep.Schedule.upcoming(q.upcoming)
