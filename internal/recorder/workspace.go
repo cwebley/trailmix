@@ -105,19 +105,30 @@ func newNote(p paths, cfg settings.Settings, now time.Time) (meetingNote, error)
 		ID: meeting.NewID(), Date: now.Format("2006-01-02"),
 		Session: "trailmix-" + now.Format("2006-01-02"), Window: now.Format("15:04"),
 	}, StartedAt: now}
-	text := "# Meeting {{date}} {{time}}\n\n## Rough notes\n\n"
+	text, err := noteText(cfg, note.ID, note.Date, now.Format("15:04:05"), "Meeting "+note.Date+" "+now.Format("15:04:05"), os.ReadFile)
+	if err != nil {
+		return note, err
+	}
+	return createWorkspaceNote(p, cfg, now, note, text)
+}
+
+func noteText(cfg settings.Settings, id, date, clock, title string, read func(string) ([]byte, error)) (string, error) {
+	text := "# " + title + "\n\n## Rough notes\n\n"
 	if cfg.Template != "" {
-		data, err := os.ReadFile(cfg.Template)
+		data, err := read(cfg.Template)
 		if err != nil {
-			return note, fmt.Errorf("read meeting template: %w", err)
+			return "", fmt.Errorf("read meeting template: %w", err)
 		}
 		text = string(data)
 		if strings.Contains(text, "<!-- trailmix: meeting ") {
-			return note, errors.New("template must not contain a meeting identity")
+			return "", errors.New("template must not contain a meeting identity")
 		}
+		text = strings.NewReplacer("{{date}}", date, "{{time}}", clock).Replace(text)
 	}
-	text = strings.NewReplacer("{{date}}", note.Date, "{{time}}", now.Format("15:04:05")).Replace(text)
-	text = "<!-- trailmix: meeting " + note.ID + " -->\n" + text
+	return "<!-- trailmix: meeting " + id + " -->\n" + text, nil
+}
+
+func createWorkspaceNote(p paths, cfg settings.Settings, now time.Time, note meetingNote, text string) (meetingNote, error) {
 	daily := filepath.Join(cfg.NotesRoot, note.Date)
 	if err := os.MkdirAll(daily, 0700); err != nil {
 		return note, err

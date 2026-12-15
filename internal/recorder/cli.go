@@ -32,6 +32,10 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix record [--mic ID] [--output DIR] [--transcribe [--backend openai|deepgram]] [--max-duration 3h]  Low-level background capture
   trailmix toggle                       Start a meeting, or stop active capture
   trailmix open                         Open active or most recent meeting notes
+  trailmix new TITLE [schedule] [--agenda-stdin] [--request-id ID] [--json]  Prepare a local note
+  trailmix meetings reschedule ID schedule [--json]  Replace local schedule only
+    schedule: --date YYYY-MM-DD|today|tomorrow [--timezone Area/City [--time HH:MM [--duration 45m]]]
+  trailmix meetings upcoming [--json]  List upcoming prepared meetings
   trailmix meetings list [--since 7d] [--json]  List saved metadata (local calendar days)
   trailmix meetings show ID [--coverage] [--json]  Inspect saved metadata by full meeting ID
   trailmix title --meeting ID TITLE      Rename a stopped meeting's note and sidecars
@@ -69,7 +73,7 @@ func Run(args []string) error {
 	if args[0] == "config" {
 		return configCommand(args[1:])
 	}
-	if args[0] == "meetings" {
+	if args[0] == "meetings" || args[0] == "new" {
 		home := os.Getenv("TRAILMIX_HOME")
 		if home == "" {
 			base, err := os.UserConfigDir()
@@ -81,6 +85,12 @@ func Run(args []string) error {
 		home, err := filepath.Abs(home)
 		if err != nil {
 			return errors.New("history_unavailable")
+		}
+		if args[0] == "new" {
+			return prepareCommand(home, args[1:], false)
+		}
+		if len(args) > 1 && args[1] == "reschedule" {
+			return prepareCommand(home, args[2:], true)
 		}
 		return meetingsCommand(home, args[1:])
 	}

@@ -21,6 +21,8 @@ type catalogState struct {
 }
 
 type catalogItem struct {
+	Schedule      *schedule           `json:"schedule,omitempty"`
+	CreatedAt     string              `json:"created_at,omitempty"`
 	Coverage      *coverageAssessment `json:"coverage,omitempty"`
 	ID            string              `json:"id"`
 	Date          string              `json:"date,omitempty"`
@@ -44,8 +46,7 @@ type catalogReport struct {
 	Issues   []catalogIssue `json:"issues"`
 }
 
-// Empty directory alone never proves intent. No shipped association records
-// explicit preparation yet.
+// Empty directory alone never proves intent.
 func projectAssociation(n meetingNote, prepared bool) catalogItem {
 	item := catalogItem{ID: n.ID, Date: n.Date, Note: "unknown", Recording: "unknown", Recap: "unknown", Capture: catalogState{State: "unknown"}, Transcription: catalogState{State: "unknown"}}
 	item.Title = strings.TrimSpace(strings.Map(func(r rune) rune {
@@ -73,6 +74,7 @@ func validAssociation(n meetingNote) bool {
 }
 
 type association struct {
+	prep    *preparation
 	note    meetingNote
 	digest  [sha256.Size]byte
 	problem string
@@ -80,36 +82,58 @@ type association struct {
 
 // Index payload claims as well as filenames. Even show must not select a
 // seemingly good record when another association claims the same ID.
-func associations(root catalogDir) (map[string]association, map[string]bool, int, error) {
-	names, err := root.Readdirnames(-1)
-	if err != nil {
-		return nil, nil, 0, errors.New("history_unavailable")
-	}
+func associations(home string) (map[string]association, map[string]bool, int, error) {
 	records := map[string]association{}
 	conflicts := map[string]bool{}
 	badNames := 0
-	for _, name := range names {
-		id, ok := strings.CutSuffix(name, ".json")
-		if !ok {
+	for _, folder := range []string{"meetings", "prepared"} {
+		root, problem := openCatalogDir(filepath.Join(home, folder))
+		if problem == "missing" {
 			continue
 		}
-		data, problem := root.read(name, 64<<10)
-		var n meetingNote
-		if problem == "" && !decodeCatalog(data, &n) {
-			problem = "invalid_association"
+		if problem != "" {
+			return nil, nil, 0, errors.New("history_unavailable")
 		}
-		if meeting.ValidID(n.ID) && id != n.ID {
-			conflicts[n.ID] = true
-			problem = "identity_conflict"
+		defer root.Close()
+		names, err := root.Readdirnames(-1)
+		if err != nil {
+			return nil, nil, 0, errors.New("history_unavailable")
 		}
-		if !meeting.ValidID(id) {
-			badNames++
-			continue
+		for _, name := range names {
+			id, ok := strings.CutSuffix(name, ".json")
+			if !ok {
+				continue
+			}
+			data, problem := root.read(name, 64<<10)
+			var n meetingNote
+			var prep *preparation
+			if folder == "prepared" {
+				prep = &preparation{}
+				if problem != "" || !prep.decode(data) {
+					problem = "invalid_preparation"
+				} else if prep.Intent == "pending" {
+					problem = "preparation_pending"
+				}
+				n.ID, n.Path, n.Date, n.Title = prep.ID, prep.Path, prep.Date, prep.Title
+			} else if problem == "" && !decodeCatalog(data, &n) {
+				problem = "invalid_association"
+			}
+			if meeting.ValidID(n.ID) && id != n.ID {
+				conflicts[n.ID] = true
+				problem = "identity_conflict"
+			}
+			if !meeting.ValidID(id) {
+				badNames++
+				continue
+			}
+			if problem == "" && (n.ID != id || !validAssociation(n)) {
+				problem = "invalid_association"
+			}
+			if _, exists := records[id]; exists {
+				conflicts[id] = true
+			}
+			records[id] = association{prep, n, sha256.Sum256(data), problem}
 		}
-		if problem == "" && (n.ID != id || !validAssociation(n)) {
-			problem = "invalid_association"
-		}
-		records[id] = association{n, sha256.Sum256(data), problem}
 	}
 	return records, conflicts, badNames, nil
 }
@@ -117,13 +141,22 @@ func associations(root catalogDir) (map[string]association, map[string]bool, int
 type catalogQuery struct {
 	home, id, first, last string
 	coverage              bool
+	upcoming              time.Time
 	// Test barriers at the two atomic publication boundaries.
 	beforeRecheck, afterOriginal func()
 }
 
 func (q catalogQuery) inspect(a association) (catalogItem, string) {
 	n := a.note
-	item := projectAssociation(n, false)
+	item := projectAssociation(n, a.prep != nil)
+	folder := "meetings"
+	if a.prep != nil {
+		folder = "prepared"
+		item.CreatedAt = a.prep.CreatedAt.Format(time.RFC3339Nano)
+		item.Schedule = &a.prep.Schedule
+		item.Transcription.State = "not_applicable"
+		item.Recap = "not_applicable"
+	}
 	if n.Path != "" {
 		dir, problem := openCatalogDir(filepath.Dir(n.Path))
 		if problem == "" {
@@ -145,7 +178,7 @@ func (q catalogQuery) inspect(a association) (catalogItem, string) {
 	if q.beforeRecheck != nil {
 		q.beforeRecheck()
 	}
-	root, problem := openCatalogDir(filepath.Join(q.home, "meetings"))
+	root, problem := openCatalogDir(filepath.Join(q.home, folder))
 	if problem != "" {
 		return catalogItem{}, "state_changed"
 	}
@@ -167,18 +200,7 @@ func (q catalogQuery) discover() (catalogReport, error) {
 		report.Partial = true
 		report.Issues = append(report.Issues, catalogIssue{id, code})
 	}
-	root, problem := openCatalogDir(filepath.Join(q.home, "meetings"))
-	if problem == "missing" && q.id == "" {
-		return report, nil
-	}
-	if problem == "missing" {
-		return report, errors.New("not_found")
-	}
-	if problem != "" {
-		return report, errors.New("history_unavailable")
-	}
-	defer root.Close()
-	records, conflicts, bad, err := associations(root)
+	records, conflicts, bad, err := associations(q.home)
 	if err != nil {
 		return report, err
 	}
@@ -210,6 +232,18 @@ func (q catalogQuery) discover() (catalogReport, error) {
 		}
 		var item catalogItem
 		if code == "" {
+			if !q.upcoming.IsZero() {
+				if a.prep == nil {
+					continue
+				}
+				include, problem := a.prep.Schedule.upcoming(q.upcoming)
+				if problem != "" {
+					issue(id, problem)
+				}
+				if !include {
+					continue
+				}
+			}
 			if date := a.note.Date; date != "" && q.first != "" && (date < q.first || date > q.last) {
 				continue
 			}
@@ -239,7 +273,9 @@ func (q catalogQuery) discover() (catalogReport, error) {
 		if item.Note != "present" {
 			issue(id, "note_"+item.Note)
 		}
-		if item.Recording != "present" {
+		if item.Recording == "not_recorded" {
+			// No capture or transcription is expected.
+		} else if item.Recording != "present" {
 			issue(id, "recording_"+item.Recording)
 		} else {
 			if item.Capture.Source == "" {
@@ -259,7 +295,15 @@ func (q catalogQuery) discover() (catalogReport, error) {
 		}
 	}
 	// IDs already ascend, including ties and undated entries.
-	slices.SortStableFunc(rows, func(a, b catalogItem) int { return strings.Compare(b.Date, a.Date) })
+	slices.SortStableFunc(rows, func(a, b catalogItem) int {
+		if !q.upcoming.IsZero() {
+			if d := strings.Compare(a.Schedule.Date, b.Schedule.Date); d != 0 {
+				return d
+			}
+			return strings.Compare(a.Schedule.Start, b.Schedule.Start)
+		}
+		return strings.Compare(b.Date, a.Date)
+	})
 	return report, nil
 }
 
@@ -406,6 +450,8 @@ func parseCatalog(home string, args []string, now time.Time) (catalogQuery, bool
 		args = args[:len(args)-1]
 	}
 	switch {
+	case len(args) == 1 && args[0] == "upcoming":
+		q.upcoming = now
 	case len(args) == 1 && args[0] == "list":
 	case len(args) == 3 && args[0] == "list" && args[1] == "--since":
 		digits, ok := strings.CutSuffix(args[2], "d")
@@ -459,6 +505,9 @@ func meetingsCommand(home string, args []string) error {
 			date = "undated"
 		}
 		fmt.Printf("%s  %s  note=%s recording=%s saved_capture=%s saved_transcription=%s", date, i.ID, i.Note, i.Recording, i.Capture.State, i.Transcription.State)
+		if i.Schedule != nil {
+			fmt.Printf("  schedule=%s", i.Schedule)
+		}
 		if i.Title != "" {
 			fmt.Printf("  %s", i.Title)
 		}

@@ -94,6 +94,25 @@ Notes default to `~/Documents/TrailMix/YYYY-MM-DD/HH-MM-SS.md` in local time. Co
 
 TrailMix prefers the invoking tmux client's best available identity, captured before recorder startup, then the most recently active eligible attached client. When several clients share a pane, tmux cannot identify the invoking client from `TMUX_PANE` alone. A tmux binding can supply `TRAILMIX_TMUX_CLIENT` using `#{client_name}` to make that choice explicit. From an external hotkey, leave it unset. With no attached client, TrailMix runs the terminal command and waits for a client to attach. This slice uses the invoking tmux server or the default server from an external hotkey.
 
+### Prepare a meeting without recording
+
+```sh
+trailmix new "Planning" --date tomorrow
+trailmix new "Design review" --date 2026-10-12 --time 10:00 --timezone America/New_York --duration 45m --agenda-stdin --json < agenda.md
+trailmix meetings upcoming --json
+trailmix meetings reschedule aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --date 2026-10-14 --json
+```
+
+`new` and `meetings reschedule` write local files. Neither command launches an editor, starts recording, contacts a provider or changes a calendar. Use the returned Markdown path to edit the note. The existing `start` and `open` commands don't select prepared meetings.
+
+Without a date, the note goes in today's folder and stays unscheduled. Otherwise TrailMix uses the initial scheduled date for the folder and template. A custom template keeps its heading. Without one, the title becomes the heading. A missing time expands to empty text. Use a regular local template and notes directory without symlinks. Optional UTF-8 agenda input, up to 1 MiB, goes in the note, not the catalog.
+
+Use ISO dates or `today` and `tomorrow` in the specified zone, defaulting to the local calendar. Times require a named timezone such as `UTC` or `America/New_York`. TrailMix rejects skipped or repeated times. Duration is positive elapsed time in whole seconds. Rescheduling replaces the entire schedule, so include the time and duration again to keep them. It never moves or edits the note, even when open.
+
+`meetings upcoming` only reads metadata. It shows date-only meetings through their scheduled day and timed meetings until their start. It sorts by scheduled date, then local start label and ID. Use `meetings list` to include unscheduled notes. Its date stays the original folder date.
+
+For automation, pass a fresh random 32-character lowercase hex ID with `new --request-id` after the title. This becomes the meeting ID. Both writes print the ID and requested schedule to stderr before applying. After interruption or `preparation_busy`, retry creation with that ID, the same title, resolved schedule and agenda. A completed request returns the current schedule. A pending request requires the original settings and template. If the note differs, TrailMix leaves it alone and reports `preparation_pending`. Preserve the note and the private `prepared/` directory together. Don't use older writers with this home.
+
 ### Find a saved meeting
 
 ```sh
