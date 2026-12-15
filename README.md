@@ -233,6 +233,43 @@ Use the same shell environment each time. The existing TrailMix home must be you
 
 Set `TRAILMIX_DISABLE_LAUNCHER=1` to block activation from that environment. To remove the panel, quit it and remove `bin/trailmix-launcher`. The menu, `meetings pick` and ordinary CLI commands work independently.
 
+### Optional external shortcuts
+
+These are uninstalled examples, not TrailMix settings. Keep your current keys. Option+R is a personal candidate for showing the panel. Option+Shift+R would run **Quick immediately**, without the panel's confirmation. Quick creates a note, records both tracks and can send audio and meeting content to paid transcription and recap services. Disable key repeat. Don't bind Stop without a freshly verified writer target.
+
+A generic launcher with a visible result window could use this synthetic profile. Pass the executable and one argument separately, without shell expansion. Use `quick` instead of `launcher` only for a separate, deliberate recording gesture.
+
+```json
+{
+  "executable": "/Users/demo/Meeting Tools/bin/trailmix",
+  "arguments": ["launcher"],
+  "cwd": "/Users/demo/Meeting Tools/bin",
+  "env": {
+    "HOME": "/Users/demo",
+    "PATH": "/Users/demo/Meeting Tools/bin:/opt/homebrew/bin:/usr/bin:/bin",
+    "TRAILMIX_HOME": "/Users/demo/Meeting Data",
+    "XDG_CONFIG_HOME": "/Users/demo/.config",
+    "XDG_DATA_HOME": "/Users/demo/.local/share",
+    "XDG_STATE_HOME": "/Users/demo/.local/state",
+    "XDG_CACHE_HOME": "/Users/demo/.cache",
+    "XDG_RUNTIME_DIR": "/Users/demo/.run"
+  }
+}
+```
+
+The launcher or your own adapter must enforce the profile. Compare the resolved executable, working directory and effective environment with the approved CLI context before dispatch. Refuse a different build or home, missing roots or conflicting overrides. Pass only the listed environment, never tokens or raw shell state. This profile selects the user's default tmux socket with `TMUX`, `TMUX_TMPDIR`, `TMUX_PANE` and `TRAILMIX_TMUX_CLIENT` unset. Don't drop a conflicting socket hint and proceed. Quit the panel before changing profiles.
+
+For AeroSpace, these illustrative entries assume a **user-supplied** adapter at the quoted absolute path. TrailMix doesn't supply it. It must perform the same checks and show results itself. Don't rely on output from `exec-and-forget` being visible.
+
+```toml
+alt-r = 'exec-and-forget "/Users/demo/Meeting Tools/shortcut" launcher'
+alt-shift-r = 'exec-and-forget "/Users/demo/Meeting Tools/shortcut" quick'
+```
+
+If the result window is unavailable, refuse before dispatch. Show a fixed message for context errors. On a timeout or nonzero exit, show "Check the panel" for activation or "Check trailmix status before retrying" for Quick. Don't echo arguments, environment, stderr or meeting data into notifications or logs. Never retry automatically. A second activation raises the same panel. A second Quick is another recording request.
+
+Before changing any binding, separately authorize a dummy executable trial through that launcher. Check argument boundaries, context and visible failures. A dummy trial cannot verify capture permissions. macOS may attribute Microphone and Screen & System Audio Recording to the launcher rather than your terminal. Check that separately in an approved capture trial. To withdraw these examples, leave the CLI and recorder alone. Restore a previously recorded binding only with separate permission.
+
 ### Optional macOS menu bar observer
 
 From source on macOS 15+, `make menu` builds `bin/TrailMixMenu.app` and the adjacent CLI. It doesn't launch or install either. Use `make menu ARCHS="arm64 x86_64"` for a universal build. The ad-hoc signed menu isn't part of `make install` or the release archive.
@@ -319,7 +356,7 @@ Only one insertion request can be pending. Moving the cursor, editing, leaving t
 
 TrailMix launches Neovim with a private local control socket for `open`. The plugin supplies timestamp editing, transcript inspection, and meeting questions. No Neovim lifecycle command is needed. Your editor configuration and hotkeys are installed by you; this checkout does not modify them.
 
-For a global hotkey, point any launcher (Aerospace `exec-and-forget`, skhd, Raycast, Hammerspoon) at `/absolute/path/to/trailmix toggle`, for example `~/.local/bin/trailmix`, expanded. Choose the key yourself. If the hotkey runs TrailMix through `tmux run-shell`, append `>/dev/null`: tmux otherwise shows the printed JSON status over the new note until you press `q`, while errors still appear. `stop` and the stopping half of `toggle` do not navigate or focus any window.
+Existing shortcuts can stay as they are. See [optional external shortcuts](#optional-external-shortcuts) before considering a change. Never use `toggle` to recover an uncertain start or stop.
 
 ### Transcript split
 

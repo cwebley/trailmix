@@ -17,3 +17,11 @@ Run the full isolated development suite plus native build and headless observer 
 Record outcomes for menu disabled, launcher disabled, both absent, private tmux display and CLI-only operation. Build the CLI in isolation. In a synthetic home compare its help and generated Markdown and JSON skill output with actual actions and operation contract tests. Assert no future operations appear. Don't inspect an installed copy. Report skips separately. Real permission prompts, launcher focus, hotkeys, audio, provider charges and deployment remain unverified without separate trials.
 
 Withdraw examples independently. If a later approved migration fails, restore only the user's previously recorded binding under separate authorization. Keep the CLI and writer intact. No automatic push, tag or release.
+
+## Local closeout
+
+Documented two uninstalled shortcut examples. The in-memory adapter test reads the README profile and checks dispatch and visible failures. The replacement test holds navigation through targeted acceptance and final persistence, then delivers the old request after observer restart. Both the replacement and legacy-peer cases kept B recording until its own targeted Stop. The legacy socket rejected versioned requests without any plain Stop.
+
+In a fresh source copy with synthetic roots, `make test VERSION=fixture`, `go vet ./...` and `go mod verify` passed. The first run lacked a UTF-8 locale and failed the tmux editor fixture. The full rerun used `LANG=en_US.UTF-8`. Native builds and headless models passed. The picker fixture worked without a menu. Disabled activation refused the launcher command, and menu tests needed no picker. With both apps absent the isolated CLI exercised the operation examples and matched help and both skill formats to the contract. The private tmux workspace test passed its indicator checks.
+
+Skipped the optional OpenCode configuration check because the executable was unavailable, explicit fixture replay and the subprocess-only crash helper as a standalone test. No live permission, focus, shortcut, audio, billing or deployment trials. Withdraw the examples without changing recorder state. The next external gate is a separately authorized dummy launcher trial, not a binding change or publication.

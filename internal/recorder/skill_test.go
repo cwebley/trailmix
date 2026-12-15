@@ -128,11 +128,18 @@ func TestSkillRendering(t *testing.T) {
 		}
 		return string(out)
 	}
+	help, err := skillProcess(t, p, "help").CombinedOutput()
+	if err != nil || string(help) != usage {
+		t.Fatalf("built CLI help differs from operation contract: %v %s", err, help)
+	}
 	md, raw := run(false), run(false, "--json")
 	var m skillManifest
 	catalogOK(t, json.Unmarshal([]byte(raw), &m))
 	if !strings.HasPrefix(raw, "{\n  \"schema_version\": 1,") || !reflect.DeepEqual(m, installedSkill("fixture-008")) || !strings.Contains(md, "CLI `fixture-008`") || !strings.Contains(md, "Never automate toggle") || strings.Contains(raw, "_record\"") || strings.Contains(raw, "_recap-worker") || strings.Contains(raw, "_title-worker") {
 		t.Fatal("unexpected contract")
+	}
+	if strings.Count(md, "\n## ") != len(m.Operations) {
+		t.Fatal("unexpected Markdown operation count")
 	}
 	for _, rule := range m.Rules {
 		if !strings.Contains(md, rule) {
