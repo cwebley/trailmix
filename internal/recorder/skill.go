@@ -144,6 +144,7 @@ func installedSkill(version string) skillManifest {
 	add("status", "status", "status", meta+" "+edit, "recorder state access", statusJSON, "Can create a lock and read saved transcript data. Disk fallback is not live.", reconcile)
 	add("status.tmux", "status --tmux", "status --tmux", write, "tmux status line", "plain label or blank", "Can lock and clear a stale tmux indicator. Blank does not prove idle.", reconcile)
 	const refresh = "Run trailmix status --identity again. Compare both IDs. Disappearance does not prove completion. Never switch targets, use toggle or fall back to plain stop."
+	add("status.brief", "status --brief --json", "status --brief --json", meta, "recorder state access", "JSON observer_version 1, phase, live IDs and health when verified", "No repair or history. Read phase even on exit 0. Only idle confirms no writer.", refresh)
 	add("status.identity", "status --identity", "status --identity", meta, "live recorder", "JSON result and live meeting_id and instance on success", "No disk fallback. Failure does not prove idle.", refresh)
 	add("stop.targeted", "stop --meeting ID --instance TOKEN [--json]", "stop --meeting "+id+" --instance w-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --json", control, "authorized stop and exact pair from status --identity", "text or JSON result, accepted does not confirm completion", stopEffects, refresh)
 	add("stop", "stop", "stop", control, "confirmed intended active recording and stop authorization", statusJSON, stopEffects, reconcile)

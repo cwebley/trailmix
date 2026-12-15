@@ -45,7 +45,7 @@ func TestSkillContract(t *testing.T) {
 	}
 	const paid = "content_read local_mutation external_transfer potential_charge"
 	byEffect := map[string]string{
-		"metadata_read":                                "help version skill auth.openai.help auth.openai.status auth.deepgram.help auth.deepgram.status config.show devices doctor meetings.list meetings.show meetings.coverage meetings.pick meetings.upcoming usage.meeting usage.since status.identity",
+		"metadata_read":                                "help version skill auth.openai.help auth.openai.status auth.deepgram.help auth.deepgram.status config.show devices doctor meetings.list meetings.show meetings.coverage meetings.pick meetings.upcoming usage.meeting usage.since status.identity status.brief",
 		"local_mutation":                               "auth.openai.save auth.openai.logout auth.deepgram.save auth.deepgram.logout",
 		"metadata_read local_mutation":                 "config.set meetings.reschedule status.tmux",
 		"metadata_read content_read local_mutation":    "status recap.status recap.cancel",
@@ -148,6 +148,25 @@ func TestSkillRendering(t *testing.T) {
 	}
 	run(true, "install")
 	run(true, "--json", "--json")
+
+	// With neither socket nor writer guard, the observer cannot claim idle.
+	// Trap attempts to consult settings, read history, launch or repair.
+	putCatalog(t, root+"/last.json", "PRIVATE")
+	before := catalogTree(t, root)
+	cmd := skillProcess(t, p, "status", "--brief", "--json")
+	if runtime.GOOS == "darwin" {
+		profile := fmt.Sprintf(`(version 1)(allow default)
+ (deny process-fork (with send-signal SIGKILL))
+ (deny network-outbound (remote ip "*:*") (with send-signal SIGKILL))
+ (deny file-write* (subpath %q) (with send-signal SIGKILL))
+ (deny file-read* (literal %q) (subpath %q) (with send-signal SIGKILL))`, root, root+"/last.json", root+"/config")
+		cmd.Path = "/usr/bin/sandbox-exec"
+		cmd.Args = append([]string{cmd.Path, "-p", profile}, cmd.Args...)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil || string(out) != "{\"schema_version\":1,\"observer_version\":1,\"phase\":\"unknown\",\"reason\":\"unverified_guard\"}\n" || before != catalogTree(t, root) {
+		t.Fatalf("brief: %v %s", err, out)
+	}
 }
 
 func TestSkillExamples(t *testing.T) {
@@ -212,6 +231,11 @@ func TestSkillExamples(t *testing.T) {
 		t.Fatal(observed)
 	}
 	putCatalog(t, p.home+"/release", "")
+	var brief briefStatus
+	catalogOK(t, json.Unmarshal([]byte(run("status.brief", true)), &brief))
+	if !brief.validLive() || brief.MeetingID != active.MeetingID || brief.Phase != "recording" {
+		t.Fatalf("brief: %+v", brief)
+	}
 	if !strings.Contains(run("status.identity", true), active.MeetingID) || !strings.Contains(run("stop.targeted", false), "target_mismatch") {
 		t.Fatal("live identity or targeted refusal missing")
 	}

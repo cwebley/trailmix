@@ -16,6 +16,8 @@ import (
 )
 
 // Release 1 ignores extra fields on stop. Never use that verb with selectors.
+const legacyRejection = `{"live":false,"state":"error","started_at":"0001-01-01T00:00:00Z","elapsed_seconds":0,"error":"unknown recorder command"}`
+
 const (
 	probeVerb      = "identity.v1"
 	stopVerb       = "stop-targeted.v1"
@@ -90,9 +92,15 @@ func (s *session) handleControl(conn net.Conn) {
 		}
 		_ = conn.SetWriteDeadline(time.Now().Add(40 * time.Second))
 		_ = enc.Encode(s.snapshot())
-	case probeVerb, stopVerb:
+	case probeVerb, stopVerb, briefVerb:
 		// v1 clients half-close. Reject any trailing data before latching.
 		if _, err := r.ReadByte(); err != io.EOF {
+			return
+		}
+		if fields["command"] == briefVerb {
+			if len(fields) == 1 {
+				_ = enc.Encode(s.brief())
+			}
 			return
 		}
 		if fields["command"] == probeVerb {
@@ -144,8 +152,7 @@ func exchangeControl(socket string, target *writerIdentity, timeout time.Duratio
 		return failure
 	}
 	// Recognize the exact Release 1 rejection, not a generic error or EOF.
-	const legacy = `{"live":false,"state":"error","started_at":"0001-01-01T00:00:00Z","elapsed_seconds":0,"error":"unknown recorder command"}`
-	if string(bytes.TrimSpace(data)) == legacy {
+	if string(bytes.TrimSpace(data)) == legacyRejection {
 		return controlResult{Result: "unsupported_recorder"}
 	}
 	fields := controlFields(data)

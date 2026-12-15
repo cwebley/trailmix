@@ -51,11 +51,20 @@ func lock(p paths) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
-		return nil, fmt.Errorf("another recorder is running: %w", err)
+	// A brief reader may be sampling an otherwise free guard. Allow a
+	// short grace period without ever blocking on a suspended reader.
+	deadline := time.Now().Add(25 * time.Millisecond)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return f, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) || !time.Now().Before(deadline) {
+			f.Close()
+			return nil, fmt.Errorf("another recorder is running: %w", err)
+		}
+		time.Sleep(time.Millisecond)
 	}
-	return f, nil
 }
 
 func lastStatus(p paths) (status, error) {
