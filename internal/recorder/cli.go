@@ -45,6 +45,8 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix meetings upcoming [--json]  List upcoming prepared meetings
   trailmix meetings list [--since 7d] [--json]  List saved metadata (local calendar days)
   trailmix meetings show ID [--coverage] [--json]  Inspect saved metadata by full meeting ID
+  trailmix usage --meeting ID [--json]  Estimate saved transcription usage without a key
+  trailmix usage --since 30d [--json]   Filter by local meeting date, not attempt date
   trailmix title --meeting ID TITLE      Rename a stopped meeting's note and sidecars
   trailmix title --meeting ID --pending  Retry a saved automatic title without generating
   trailmix config [show | set KEY VALUE] Configure notes, microphone, recap, and transcription.backend
@@ -80,7 +82,7 @@ func Run(args []string) error {
 	if args[0] == "config" {
 		return configCommand(args[1:])
 	}
-	if args[0] == "meetings" || args[0] == "new" {
+	if args[0] == "meetings" || args[0] == "new" || args[0] == "usage" {
 		home := os.Getenv("TRAILMIX_HOME")
 		if home == "" {
 			base, err := os.UserConfigDir()
@@ -92,6 +94,9 @@ func Run(args []string) error {
 		home, err := filepath.Abs(home)
 		if err != nil {
 			return errors.New("history_unavailable")
+		}
+		if args[0] == "usage" {
+			return usageCommand(home, args[1:])
 		}
 		if args[0] == "new" {
 			return prepareCommand(home, args[1:], false)

@@ -72,6 +72,10 @@ func readMetadata(dir, name string) (metadata, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseMetadata(data, name)
+}
+
+func parseMetadata(data []byte, name string) (metadata, error) {
 	invalid := fmt.Errorf("invalid %s", name)
 	if !utf8.Valid(data) || !json.Valid(data) {
 		return nil, invalid

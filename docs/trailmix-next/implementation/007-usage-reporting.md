@@ -15,3 +15,9 @@ Deduplicate attempts by recording and attempt identity, not title. Test concurre
 Read-only. Drop the view without changing ledgers. Document uncertainty, replay units and undated attempts.
 
 See [design](../11-usage-and-pricing.md) and [shared completion criteria](README.md).
+
+## Local implementation closeout
+
+`usage --meeting ID` and `usage --since 30d` read catalog-linked ledgers. Both support text and v1 JSON. The window uses saved meeting dates. Each validated snapshot separates local writes from uncertain reservations and excludes legacy imports from the compiled-rate estimate. No new writer or migration. Remove the command and projection to roll back.
+
+Focused race tests passed for usage, catalog, damaged evidence accounting, intent checks and fake-helper start/stop. The sandboxed CLI checks deny network, child processes, fixture writes and private content reads. `go vet` passed for recorder and transcription. No live integrations, tariff verification or full suite. Historical prices, attempt dates and assistant usage remain unknown. PR 008 can document the two metadata-only variants from the README and CLI tests.

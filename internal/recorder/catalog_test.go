@@ -268,12 +268,18 @@ func TestCatalogCLI(t *testing.T) {
 		t.Helper()
 		before := catalogTree(t, root)
 		argv := append([]string{cli, "meetings"}, args...)
+		if args[0] == "usage" {
+			argv = append([]string{cli}, args...)
+		}
 		if runtime.GOOS == "darwin" {
 			// Kill even ignored attempts. Allow stat, not content reads, on the note.
 			profile := fmt.Sprintf(`(version 1)(allow default)
  (deny network* process-fork (with send-signal SIGKILL))
  (deny file-write* (subpath %q) (with send-signal SIGKILL))
  (deny file-read-data (subpath %q) (literal %q) (literal %q) (literal %q) (subpath %q) (literal %q) (with send-signal SIGKILL))`, root, cfg, home+"/note.md", home+"/recordings/one/recaps/latest.json", home+"/recordings/one/recaps/job.json", home+"/recordings/one/answers", home+"/recordings/one/transcription/private.passage.json")
+			if args[0] == "usage" {
+				profile += fmt.Sprintf(`(deny file-read-data (literal %q) (literal %q) (with send-signal SIGKILL))`, home+"/recordings/one/transcription/status.json", home+"/recordings/one/transcription/recovered.json")
+			}
 			argv = append([]string{"/usr/bin/sandbox-exec", "-p", profile}, argv...)
 		}
 		cmd := exec.Command(argv[0], argv[1:]...)
@@ -300,8 +306,10 @@ func TestCatalogCLI(t *testing.T) {
 	for _, file := range []string{"answers/request/prompt", "recaps/job.json", "transcription/private.passage.json"} {
 		putCatalog(t, n.Directory+"/"+file, "PRIVATE")
 	}
+	putCatalog(t, n.Directory+"/transcription/usage.json", usageFixture)
 	catalogOK(t, os.Chmod(home, 0500))
 	defer os.Chmod(home, 0700)
+	testUsageCLI(t, run)
 	got := run(0, "", "list", "--json")
 	var r catalogReport
 	catalogOK(t, json.Unmarshal([]byte(got), &r))

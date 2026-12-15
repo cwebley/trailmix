@@ -87,6 +87,11 @@ func readUsage(root string) (usageData, error) {
 	if m == nil {
 		return data, os.ErrNotExist
 	}
+	return validateUsage(m)
+}
+
+func validateUsage(m metadata) (usageData, error) {
+	var data usageData
 	invalid := errors.New("invalid transcription usage ledger")
 	if !m.field("version", &data.Version) || data.Version != 1 ||
 		!m.field("meeting_id", &data.MeetingID) || !meeting.ValidID(data.MeetingID) ||

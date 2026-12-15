@@ -156,6 +156,19 @@ Add `--coverage` before optional `--json` to inspect saved status counters, not 
 
 Check `partial` and `issues` even on exit 0. A damaged entry need not hide the rest of the list. If the selected association is missing, invalid, ambiguous or changed during inspection, `show` exits 1 with a code on stderr and no stdout. For `state_changed`, read again before using the result.
 
+### Estimate transcription usage
+
+```sh
+trailmix usage --meeting aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+trailmix usage --since 30d --json
+```
+
+Use a full ID from `meetings list`. Both commands read local meeting associations and recording metadata only. They need no key, make no account requests and never repair ledgers. Capture-only directories outside the catalog aren't included. The window covers today and the previous 29 local calendar dates by saved meeting date. It excludes undated meetings. Attempt dates are unknown, so a retry today counts against the original meeting, not today's spending.
+
+Each track counts separately. One audio minute is 2,880,000 written PCM bytes including padding. One minute on each track gives two minutes, or USD 0.034 at the compiled OpenAI reference rate. A full replay counts again. This is a comparison at USD 0.017 per minute, not a verified historical price or invoice. Local writes don't prove receipt. `uncertain_bytes` are pending or unresolved reservations, not written audio.
+
+Check `partial` and `issues` for exclusions. Missing or invalid ledgers have unknown units. Deepgram minutes have no price. The estimate excludes incomplete pre-ledger history, uncertain sends and assistant usage. Assistant telemetry is unavailable even when all transcription ledgers are complete. `estimated_subtotal_usd` is null without a usable priced estimate. Each ledger is a separate snapshot. Read again after recording or retry finishes. A missing or ambiguous selected ID exits 1 without a report.
+
 ### Revisit a meeting
 
 ```sh
@@ -618,6 +631,7 @@ The Neovim companion drives the CLI, and scripts can do the same. Commands with 
 | `recap --meeting ID --status` | Job state, associated note path and known editor conflicts |
 | `recap --meeting ID --enqueue`, `--cancel` | Queued, cancelled or existing recap job state |
 | `devices`, `auth status`, `config show` | Microphones, credential presence, or settings |
+| `usage --meeting ID --json`, `usage --since 30d --json` | `date_basis`, `meetings` with per-track attempt bytes, `priced_attempts`, `estimated_subtotal_usd`, `partial` and `issues` |
 | `doctor --json` | The check list, under `checks` |
 
 `meetings pick` prints a bare full ID on stdout, with the menu on stderr. Cancellation exits 1 without an ID. Plain `recap show ID` prints saved Markdown. Use `--json` for structured recap output.
@@ -652,7 +666,7 @@ By default, recordings live under `~/Library/Application Support/TrailMix/record
 | `transcription/*.passage.json` | Finalized passages from live transcription. Retry removes superseded passages after publishing a replacement. |
 | `transcription/status.json` | Transcription state for the live session. |
 | `transcription/recovered.json` | Current transcript after retry, with time and track anchors for older citations. |
-| `transcription/usage.json` | OpenAI per-attempt accounting. Confirmed local writes include padding and replay. An append reserved before a crash may remain uncertain and is excluded from estimated cost. Neither number proves provider receipt, billing, or final coverage. |
+| `transcription/usage.json` | OpenAI and Deepgram per-attempt accounting. Confirmed local writes include padding and replay. An append reserved before a crash may remain uncertain and is excluded from estimated cost. Neither number proves provider receipt, billing, or final coverage. |
 | `recaps/job.json` | Durable one-meeting recap job state, attempt counts and source notes snapshot. |
 | `recaps/worker.log` | Private detached-worker diagnostics. |
 | `recaps/REQUEST_ID/` | Retained recap inputs, finalized evidence snapshot, prompt, runner output and result. |
