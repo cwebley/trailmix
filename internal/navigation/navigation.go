@@ -32,6 +32,8 @@ type Target struct {
 }
 
 type Navigator struct {
+	current          func() bool
+	deadline         time.Time
 	historical       bool
 	tmux, nvim, home string
 	terminal         []string // Launch command with placeholders.
@@ -102,7 +104,7 @@ func Preflight(home string, terminal settings.Terminal) (*Navigator, error) {
 	}
 	name := os.Getenv("TRAILMIX_TMUX_CLIENT")
 	if name == "" && os.Getenv("TMUX") != "" && os.Getenv("TMUX_PANE") != "" {
-		name, _ = run(n.tmux, "display-message", "-p", "-t", os.Getenv("TMUX_PANE"), "#{client_name}")
+		name, _ = n.run(n.tmux, "display-message", "-p", "-t", os.Getenv("TMUX_PANE"), "#{client_name}")
 	}
 	for _, c := range clients {
 		if c.name == name {
@@ -158,7 +160,7 @@ type client struct {
 }
 
 func (n *Navigator) clients() ([]client, error) {
-	text, err := run(n.tmux, "-N", "list-clients", "-F", "#{client_name}\t#{client_pid}\t#{client_activity}\t#{client_control_mode}\t#{client_readonly}\t#{client_session}")
+	text, err := n.run(n.tmux, "-N", "list-clients", "-F", "#{client_name}\t#{client_pid}\t#{client_activity}\t#{client_control_mode}\t#{client_readonly}\t#{client_session}")
 	if err != nil {
 		if strings.Contains(text, "no server running") || strings.Contains(text, "No such file or directory") {
 			return nil, nil
@@ -194,7 +196,36 @@ func (n *Navigator) clients() ([]client, error) {
 	return clients, nil
 }
 
-func (n *Navigator) Open(note Target) error {
+// While scopes navigation to a live recording. Already-created panes must
+// still be tagged for reuse, even when the request expires.
+func (n Navigator) While(current func() bool) *Navigator { n.current = current; return &n }
+
+func (n *Navigator) check() error {
+	if !n.deadline.IsZero() && time.Now().After(n.deadline) {
+		return errors.New("navigation deadline exceeded")
+	}
+	if n.current != nil && !n.current() {
+		return errors.New("recording changed; check trailmix status")
+	}
+	return nil
+}
+
+func (n *Navigator) run(program string, args ...string) (string, error) {
+	if err := n.check(); err != nil {
+		return "", err
+	}
+	return run(program, args...)
+}
+
+func (n Navigator) Open(note Target) error {
+	n.deadline = time.Now().Add(30 * time.Second)
+	if err := n.open(note); err != nil {
+		return err
+	}
+	return n.check()
+}
+
+func (n *Navigator) open(note Target) error {
 	clients, err := n.clients()
 	if err != nil {
 		return err
@@ -205,7 +236,7 @@ func (n *Navigator) Open(note Target) error {
 	}
 	if len(clients) > 0 {
 		c := clients[0]
-		if _, err := run(n.tmux, "switch-client", "-c", c.name, "-t", target); err != nil {
+		if _, err := n.run(n.tmux, "switch-client", "-c", c.name, "-t", target); err != nil {
 			return err
 		}
 		return n.focus(c.pid, false)
@@ -233,6 +264,9 @@ func (n *Navigator) Open(note Target) error {
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Stdout, cmd.Stderr = log, log
+	if err := n.check(); err != nil {
+		return err
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -261,7 +295,7 @@ func (n *Navigator) Open(note Target) error {
 func (n *Navigator) editor(note Target) (string, error) {
 	// Rediscover by our pane tags every time. Numeric tmux IDs can be recycled
 	// after a server restart; titles and window names can change while editing.
-	text, err := run(n.tmux, "-N", "list-panes", "-a", "-F", historicalPanes)
+	text, err := n.run(n.tmux, "-N", "list-panes", "-a", "-F", historicalPanes)
 	if err != nil && !strings.Contains(text, "no server running") && !strings.Contains(text, "No such file or directory") {
 		return "", err
 	}
@@ -284,7 +318,7 @@ func (n *Navigator) editor(note Target) (string, error) {
 			if err := n.showNote(note, f[7], f[8]); err != nil {
 				return "", err
 			}
-			if _, err := run(n.tmux, "select-pane", "-t", f[2]); err != nil {
+			if _, err := n.run(n.tmux, "select-pane", "-t", f[2]); err != nil {
 				return "", err
 			}
 			return f[1], nil
@@ -310,7 +344,7 @@ func (n *Navigator) editor(note Target) (string, error) {
 		args = append(args, "-u", "XDG_CONFIG_HOME")
 	}
 	args = append(args, "TRAILMIX_CLI="+cli, "TRAILMIX_HOME="+n.home, n.nvim, "--listen", editorSocket, "--", note.Path)
-	created, err := run(n.tmux, args...)
+	created, err := n.run(n.tmux, args...)
 	if err != nil {
 		return "", err
 	}
@@ -327,7 +361,7 @@ func (n *Navigator) editor(note Target) (string, error) {
 	// Recording is already running. A shell/failed editor is not a valid target.
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		command, err := run(n.tmux, "display-message", "-p", "-t", f[1], "#{pane_current_command}\t#{pane_dead}\t#{pane_pid}")
+		command, err := n.run(n.tmux, "display-message", "-p", "-t", f[1], "#{pane_current_command}\t#{pane_dead}\t#{pane_pid}")
 		if err != nil {
 			return "", err
 		}
@@ -353,11 +387,16 @@ func (n *Navigator) waitEditor(socket string) error {
 	deadline := time.Now().Add(10 * time.Second)
 	var lastErr error
 	for {
-		ready, err := run(n.nvim, "--server", socket, "--remote-expr", "v:vim_did_enter")
+		ready, err := n.run(n.nvim, "--server", socket, "--remote-expr", "v:vim_did_enter")
 		if err == nil && ready == "1" {
 			return nil
 		}
 		lastErr = err
+		if err != nil {
+			if stale := n.check(); stale != nil {
+				return stale
+			}
+		}
 		if time.Now().After(deadline) {
 			if lastErr != nil {
 				return fmt.Errorf("Neovim did not become ready: %w", lastErr)
@@ -375,7 +414,7 @@ func (n *Navigator) showNote(note Target, socket, pid string) error {
 	if err := n.waitEditor(socket); err != nil {
 		return fmt.Errorf("reach meeting editor: %w", err)
 	}
-	editorPID, err := run(n.nvim, "--server", socket, "--remote-expr", "getpid()")
+	editorPID, err := n.run(n.nvim, "--server", socket, "--remote-expr", "getpid()")
 	if err != nil {
 		return fmt.Errorf("reach meeting editor: %w", err)
 	}
@@ -436,7 +475,7 @@ func (n *Navigator) showNote(note Target, socket, pid string) error {
   return "ok"
 end)()`
 	expression := "luaeval(" + quote(code) + ", [" + quote(note.Path) + ", " + quote(note.ID) + ", " + quote(editorPID) + ", " + quote(strconv.FormatBool(n.historical)) + "])"
-	result, err := run(n.nvim, "--server", socket, "--remote-expr", expression)
+	result, err := n.run(n.nvim, "--server", socket, "--remote-expr", expression)
 	if err != nil {
 		return fmt.Errorf("show meeting note: %w", err)
 	}
@@ -515,7 +554,7 @@ func (n *Navigator) focusWindow(pid int, wait bool) error {
 	}
 	deadline := time.Now().Add(4 * time.Second)
 	for {
-		text, err := run(n.aerospace, "list-windows", "--monitor", "all", "--format", "%{window-id} %{app-pid} %{app-bundle-id} %{workspace}", "--json")
+		text, err := n.run(n.aerospace, "list-windows", "--monitor", "all", "--format", "%{window-id} %{app-pid} %{app-bundle-id} %{workspace}", "--json")
 		if err != nil {
 			return err
 		}
@@ -542,7 +581,7 @@ func (n *Navigator) focusWindow(pid int, wait bool) error {
 			return errors.New("notes selected in tmux, but the terminal process owns multiple Aerospace windows; exact focus is ambiguous")
 		}
 		for id := range ids {
-			_, err := run(n.aerospace, "focus", "--window-id", strconv.Itoa(id))
+			_, err := n.run(n.aerospace, "focus", "--window-id", strconv.Itoa(id))
 			return err
 		}
 		if !wait || time.Now().After(deadline) {
@@ -565,7 +604,7 @@ func (n *Navigator) focusApp(pid int) error {
 			if err != nil {
 				return err
 			}
-			_, err = run(open, "-a", bundle)
+			_, err = n.run(open, "-a", bundle)
 			return err
 		}
 	}

@@ -203,6 +203,11 @@ func titleMeetingGuardedContext(ctx context.Context, p paths, id, rawTitle strin
 		return result, errors.New("stop active capture with trailmix stop and wait for transcription retry to finish before changing a title")
 	}
 	defer recorder.Close()
+	navigationGuard, err := navigationLock(p, false)
+	if err != nil {
+		return result, err
+	}
+	defer navigationGuard.Close()
 	artifactCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	guard, err := artifactLock(artifactCtx, p, id)

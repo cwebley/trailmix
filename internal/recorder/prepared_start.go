@@ -141,22 +141,15 @@ func (p paths) reconcilePrepared(s status) error {
 }
 
 func startPrepared(p paths) error {
-	// Don't mistake a concurrent launch between reservation and socket
-	// publication for a failed attempt.
-	initial, err := lifecycleLock(p)
+	a, s, err := beginStart(p, false)
 	if err != nil {
 		return err
 	}
-	s, err := recorderState(p)
-	if err != nil || s.Live {
-		initial.Close()
-		if err != nil {
-			return err
-		}
+	if a == nil {
 		return p.reconcilePrepared(s)
 	}
+	defer a.Close()
 	candidate, err := p.startCandidate()
-	initial.Close()
 	if err != nil {
 		return err
 	}
@@ -168,31 +161,17 @@ func startPrepared(p paths) error {
 	if !p.backendExplicit {
 		p.backend = cfg.Transcription.Backend
 	}
-	guard, err := lifecycleLock(p)
-	if err != nil {
-		return err
-	}
-	s, err = recorderState(p)
-	if err != nil {
-		guard.Close()
-		return err
-	}
-	if s.Live {
-		guard.Close()
-		return p.reconcilePrepared(s)
-	}
 	if s.MeetingID == p.meetingID {
-		guard.Close()
 		return errReserved
+	}
+	if !a.current(p) {
+		return transition
 	}
 	r, err := p.reservePrepared(candidate)
 	if err != nil {
-		guard.Close()
 		return err
 	}
-	s, err = launch(p, "", cfg.Microphone)
-	// Once the socket is up, stop must not wait for permission or the editor.
-	guard.Close()
+	s, err = a.launch(p, "", cfg.Microphone)
 	if err != nil {
 		return fmt.Errorf("%w; %w", err, errReserved)
 	}
@@ -211,7 +190,7 @@ func startPrepared(p paths) error {
 	}
 	err = r.checkNote()
 	if err == nil {
-		err = navigate(p, nav, *s.Note)
+		err = navigateCurrent(p, nav, *s.Note, &s)
 	}
 	if err != nil {
 		// Stop or a replacement writer may have won during navigation.

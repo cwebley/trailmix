@@ -1,6 +1,6 @@
 # PR 010: Keep stop independent of startup and navigation
 
-Proposed Release 2 slice. [Queue and shared gates](README.md#release-2) | [Milestone](../releases/02-macos-experience.md)
+Release 2 slice. [Queue and shared gates](README.md#release-2) | [Milestone](../releases/02-macos-experience.md)
 
 Build on 009. Trace `Run`, `statusCommand`, workspace start and toggle, prepared start, quick, low-level record and the detached writer. Historical open already bypasses the lifecycle lock. Don't assume all open paths do. Prove stop acceptance independently of desktop and provider latency.
 
@@ -16,3 +16,9 @@ Build on 009. Trace `Run`, `statusCommand`, workspace start and toggle, prepared
 Use barriers at preflight, handoff, helper readiness, provider setup, tmux, editor and focus. At the pre-handoff barrier run plain stop and require confirmed cancellation, no capture on late readiness and no signal to a subsequent attempt. Inject uncertain ownership and check the transition error and empty stdout. Compare completed and idle output with Release 1 fixtures. Withhold each dependency and require an observable stop decision before release. For an owned writer require acceptance and helper shutdown independent of the barrier. Release late successes and verify no resurrection, second editor or new note. Race two starts, stop, title and retry. Inject failed final save, stalled drain and export failure. Verify order and run existing private workspace tests under the race detector.
 
 On regression block dependent UI work. Keep targeted validation, drain the writer and restore the last compatible lifecycle implementation while idle. Never remove prepared reservations.
+
+## Local closeout
+
+The detached writer now acknowledges ownership before preflight. Plain stop can cancel that pending attempt. Navigation checks the live recording between commands. No new persistent coordination.
+
+Passed `go test -race ./...`, including private tmux and Neovim, `go vet ./...`, `go mod verify` and `git diff --check`. Synthetic capture and providers only. No live Mac qualification. Use the idle rollback above. PR 011 observer state waits for approval.

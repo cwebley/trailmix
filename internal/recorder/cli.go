@@ -59,7 +59,7 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix status                       Show active or last recording as JSON
   trailmix status --tmux                Short recording label for a tmux status line
   trailmix status --identity            Probe the live writer as JSON
-  trailmix stop                         Stop and finalize local tracks
+  trailmix stop                         Cancel pending startup or stop and finalize local tracks
   trailmix stop --meeting ID --instance TOKEN [--json]  Request stop of that writer only
   trailmix transcript [--meeting ID | --output DIR] [--json]  Read a meeting's transcript
   trailmix transcript --meeting ID --export [--json]  Write the transcript beside its note
@@ -143,8 +143,7 @@ func RunVersion(args []string, version string) error {
 	if args[0] == "recap" && len(args) > 1 && (args[1] == "show" || args[1] == "apply") {
 		return savedRecapCommand(p, args[1:])
 	}
-	switch args[0] {
-	case "record", "toggle", "open", "stop", "title":
+	if args[0] == "title" {
 		guard, err := lifecycleLock(p)
 		if err != nil {
 			return err
@@ -188,11 +187,6 @@ func RunVersion(args []string, version string) error {
 		if p.meetingID != "" {
 			return startPrepared(p)
 		}
-		guard, err := lifecycleLock(p)
-		if err != nil {
-			return err
-		}
-		defer guard.Close()
 		return workspace(p, "start")
 	case "toggle", "open":
 		if len(args) != 1 {
@@ -204,6 +198,11 @@ func RunVersion(args []string, version string) error {
 			return errors.New("usage: trailmix devices")
 		}
 		return devicesCommand(p)
+	case "_reserve":
+		if len(args) != 2 {
+			return transition
+		}
+		return serveReserved(p, args[1])
 	case "record", "_record":
 		return recordCommand(p, args)
 	case "transcript", "retry":
@@ -288,9 +287,23 @@ func recordCommand(p paths, args []string) error {
 	if args[0] == "_record" {
 		return serve(p, *output, *mic)
 	}
+	a, current, err := beginStart(p, false)
+	if err != nil {
+		return err
+	}
+	if a == nil {
+		if p.backendExplicit {
+			return errors.New("cannot select --backend while a recording is active; stop it first")
+		}
+		return printStatus(current)
+	}
+	defer a.Close()
 	preferences, err := settings.Read()
 	if err != nil {
 		return err
+	}
+	if _, err := os.Stat(p.helper); err != nil {
+		return fmt.Errorf("capture helper not found; run make build: %w", err)
 	}
 	if !micProvided {
 		*mic = preferences.Microphone
@@ -298,7 +311,7 @@ func recordCommand(p paths, args []string) error {
 	if p.transcribe && !p.backendExplicit {
 		p.backend = preferences.Transcription.Backend
 	}
-	s, err := launch(p, *output, *mic)
+	s, err := a.launch(p, *output, *mic)
 	if err != nil {
 		return err
 	}
@@ -484,6 +497,9 @@ func statusCommand(p paths, args []string) error {
 		return fmt.Errorf("usage: trailmix %s", args[0])
 	}
 	s, err := request(p.socket, args[0])
+	if args[0] == "stop" && ((err != nil && !unavailable(err)) || err == nil && s.State != "stopped" && s.State != "failed") {
+		return transition
+	}
 	fromDisk := false
 	if err != nil {
 		if !unavailable(err) {
@@ -491,6 +507,9 @@ func statusCommand(p paths, args []string) error {
 		}
 		s, err = lastStatus(p)
 		fromDisk = true
+		if args[0] == "stop" && errors.Is(err, errRecorderTransition) {
+			return transition
+		}
 		if err != nil {
 			return err
 		}

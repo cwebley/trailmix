@@ -41,6 +41,7 @@ type event struct {
 }
 
 type status struct {
+	joined                   bool
 	RecordingFormatVersion   int                   `json:"recording_format_version,omitempty"`
 	TranscriptionPinRequired bool                  `json:"transcription_pin_required,omitempty"`
 	Note                     *meetingNote          `json:"note,omitempty"`
@@ -62,6 +63,7 @@ type status struct {
 }
 
 type paths struct {
+	handoff                net.Conn
 	home, socket, helper   string
 	transcribe             bool
 	backend                string
@@ -110,6 +112,7 @@ func config() (paths, error) {
 }
 
 type session struct {
+	launchMu     sync.Mutex
 	identity     writerIdentity // Immutable for the lifetime of this listener.
 	mu           sync.Mutex
 	status       status
@@ -125,6 +128,9 @@ func (s *session) snapshot() status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	result := s.status // Track maps are replaced, never mutated after publication.
+	if s.stopping() && (result.State == "pending" || result.State == "starting" || result.State == "recording") {
+		result.State = "stopping"
+	}
 	result.Warnings = append([]string(nil), s.status.Warnings...)
 	if !s.clockUpdated.IsZero() {
 		age := time.Since(s.clockUpdated).Seconds()
@@ -150,7 +156,11 @@ func (s *session) snapshot() status {
 	return result
 }
 
-func (s *session) stopRecording() { s.once.Do(func() { close(s.stop) }) }
+func (s *session) stopRecording() {
+	s.launchMu.Lock()
+	defer s.launchMu.Unlock()
+	s.once.Do(func() { close(s.stop) })
+}
 
 func (s *session) durationLimit(maxDuration time.Duration) {
 	s.mu.Lock()
@@ -163,20 +173,61 @@ func serve(p paths, output, mic string) error {
 	return serveWithRecordingWriter(p, output, mic, meeting.WriteJSON)
 }
 
-func serveWithRecordingWriter(p paths, output, mic string, write func(string, any) error) error {
-	backend, err := transcriptionBackend(p.backend)
-	if err != nil {
-		return err
-	}
+func serveWithRecordingWriter(p paths, output, mic string, write func(string, any) error) (result error) {
 	// Deferred before the lock so the final status-line update is delivered
 	// after other commands can already read the stopped recording.
 	indicator := newIndicator(tmuxListener)
 	defer indicator.close()
-	guard, err := lock(p)
+	var guard *os.File
+	var err error
+	if p.handoff == nil {
+		guard, err = lock(p)
+		if err != nil {
+			return err
+		}
+	} else {
+		syscall.CloseOnExec(4)
+		guard = os.NewFile(4, "recorder.lock")
+		actual, e := guard.Stat()
+		expected, f := os.Stat(filepath.Join(p.home, "recorder.lock"))
+		if e != nil || f != nil || !os.SameFile(actual, expected) || syscall.Flock(4, syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+			guard.Close()
+			return transition
+		}
+	}
+	defer guard.Close()
+	id := p.meetingID
+	if id == "" {
+		id = meeting.NewID()
+	}
+	s := &session{identity: writerIdentity{id, "w-" + meeting.NewID()}, status: status{State: "pending", MeetingID: id}, stop: make(chan struct{}), finished: make(chan struct{}), indicator: indicator}
+	var shutdown func()
+	if p.handoff != nil {
+		shutdown, err = s.listen(p)
+		if err != nil {
+			return err
+		}
+		defer shutdown()
+		plan, err := s.plan(p.handoff)
+		if err != nil {
+			s.mu.Lock()
+			s.status.State = "stopped"
+			s.status.Warnings = []string{"startup cancelled before capture"}
+			s.mu.Unlock()
+			return err
+		}
+		defer func() {
+			if p.handoff != nil && result != nil {
+				_ = json.NewEncoder(p.handoff).Encode(status{Error: result.Error()})
+			}
+		}()
+		p.backend, p.meetingID, p.reservation, p.transcribe, p.maxDuration = plan.Backend, plan.MeetingID, plan.Reservation, plan.Transcribe, plan.Duration
+		output, mic = plan.Output, plan.Microphone
+	}
+	backend, err := transcriptionBackend(p.backend)
 	if err != nil {
 		return err
 	}
-	defer guard.Close()
 	var prepared *preparation
 	if p.reservation != "" {
 		if output != "" || !p.transcribe {
@@ -214,20 +265,14 @@ func serveWithRecordingWriter(p paths, output, mic string, write func(string, an
 	if err := meeting.SyncDir(filepath.Dir(output)); err != nil {
 		return fmt.Errorf("persist new recording directory: %w", err)
 	}
-	id, err := meeting.Ensure(output, p.meetingID)
-	if err != nil {
+	if _, err = meeting.Ensure(output, id); err != nil {
 		return err
 	}
-	s := &session{
-		identity: writerIdentity{id, "w-" + meeting.NewID()},
-		status:   status{State: "starting", MeetingID: id, Directory: output, Microphone: mic, StartedAt: time.Now().UTC()},
-		stop:     make(chan struct{}), finished: make(chan struct{}),
-		indicator: indicator,
-	}
+	initial := status{State: "starting", MeetingID: id, Directory: output, Microphone: mic, StartedAt: time.Now().UTC()}
 	if p.meetingID != "" {
 		var note meetingNote
 		if prepared != nil {
-			note, err = p.attachPrepared(*prepared, s.status.StartedAt.Local())
+			note, err = p.attachPrepared(*prepared, initial.StartedAt.Local())
 		} else {
 			note, err = readMeeting(p, p.meetingID)
 			if err == nil {
@@ -238,47 +283,33 @@ func serveWithRecordingWriter(p paths, output, mic string, write func(string, an
 		if err != nil {
 			return err
 		}
-		s.status.Note = &note
+		initial.Note = &note
 		if err := meeting.WriteJSON(filepath.Join(p.home, "latest-meeting.json"), note); err != nil {
 			return err
 		}
 	}
 	intent := backend.pin(id)
-	if err := initializeRecordingWithIntent(&s.status, write, intent); err != nil {
+	if err := initializeRecordingWithIntent(&initial, write, intent); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	s.status = initial
+	s.mu.Unlock()
 	if err := saveStatus(p, s.snapshot()); err != nil {
 		return err
 	}
 	s.indicator.publish(s.snapshot())
-	if err := os.Remove(p.socket); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	listener, err := net.Listen("unix", p.socket)
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
-	if err := os.Chmod(p.socket, 0600); err != nil {
-		return err
-	}
-	var clients sync.WaitGroup
-	acceptDone := make(chan struct{})
-	go func() {
-		defer close(acceptDone)
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			clients.Add(1)
-			go func() {
-				defer clients.Done()
-				defer conn.Close()
-				s.handleControl(conn)
-			}()
+	if shutdown == nil {
+		shutdown, err = s.listen(p)
+		if err != nil {
+			return err
 		}
-	}()
+		defer shutdown()
+	} else {
+		_ = json.NewEncoder(p.handoff).Encode(s.snapshot())
+		p.handoff.Close()
+		p.handoff = nil
+	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
@@ -292,45 +323,17 @@ func serveWithRecordingWriter(p paths, output, mic string, write func(string, an
 	limit := time.AfterFunc(p.maxDuration, func() { s.durationLimit(p.maxDuration) })
 	defer limit.Stop()
 	err = capture(p, s)
-	s.mu.Lock()
-	if err != nil {
-		s.status.State, s.status.Error = "failed", err.Error()
-	} else {
-		s.status.State = "stopped"
-	}
-	// Freeze capture health before transcription drains. A later transcript or
-	// persistence error must not replace the recording outcome.
-	s.status.Capture = captureHealthFor(s.status)
-	s.mu.Unlock()
-	_ = saveStatus(p, s.snapshot())
-	s.indicator.publish(s.snapshot())
+	var drain func()
 	if s.transcriber != nil {
-		if finishErr := s.transcriber.Finish(); finishErr != nil {
-			s.transcriber.Fail(fmt.Errorf("persist transcription: %w", finishErr))
+		drain = func() {
+			if finishErr := s.transcriber.Finish(); finishErr != nil {
+				s.transcriber.Fail(fmt.Errorf("persist transcription: %w", finishErr))
+			}
 		}
 	}
-	if saveErr := saveStatus(p, s.snapshot()); saveErr != nil {
-		s.mu.Lock()
-		s.status.State, s.status.Error = "failed", fmt.Sprintf("persist final status: %v", saveErr)
-		s.mu.Unlock()
-		err = errors.Join(err, saveErr)
-	}
-	s.indicator.publish(s.snapshot())
-	if s.status.Note != nil && s.transcriber != nil {
-		if exportErr := exportMeetingTranscript(p, s.status.MeetingID); exportErr != nil {
-			s.mu.Lock()
-			s.status.Warnings = append(s.status.Warnings, "transcript sidecar: "+exportErr.Error())
-			s.mu.Unlock()
-			_ = saveStatus(p, s.snapshot())
-		}
-	}
-	close(s.finished)
-	listener.Close()
-	<-acceptDone
-	clients.Wait()
-	// The stop response has already been delivered. A detached, one-meeting
-	// worker starts only after capture, transcription drain, export, and release
-	// of the recorder lock. It never extends stop's provider wait time.
+	err = s.finalize(p, err, drain, saveStatus, exportMeetingTranscript)
+	shutdown()
+	// Detached recap must never hold up stop or writer release.
 	guard.Close()
 	if p.meetingID != "" && p.transcribe {
 		cfg, configErr := settings.Read()
@@ -347,6 +350,42 @@ func serveWithRecordingWriter(p paths, output, mic string, write func(string, an
 			fmt.Fprintln(os.Stderr, "Background recap:", recapErr)
 		}
 	}
+	return err
+}
+
+// The caller releases completion waiters only after this entire sequence.
+func (s *session) finalize(p paths, err error, drain func(), save func(paths, status) error, export func(paths, string) error) error {
+	s.mu.Lock()
+	if err != nil {
+		s.status.State, s.status.Error = "failed", err.Error()
+	} else {
+		s.status.State = "stopped"
+	}
+	// Freeze capture health before transcription drains. A later transcript or
+	// persistence error must not replace the recording outcome.
+	s.status.Capture = captureHealthFor(s.status)
+	s.mu.Unlock()
+	_ = save(p, s.snapshot())
+	s.indicator.publish(s.snapshot())
+	if drain != nil {
+		drain()
+	}
+	if saveErr := save(p, s.snapshot()); saveErr != nil {
+		s.mu.Lock()
+		s.status.State, s.status.Error = "failed", fmt.Sprintf("persist final status: %v", saveErr)
+		s.mu.Unlock()
+		err = errors.Join(err, saveErr)
+	}
+	s.indicator.publish(s.snapshot())
+	if s.status.Note != nil && drain != nil {
+		if exportErr := export(p, s.status.MeetingID); exportErr != nil {
+			s.mu.Lock()
+			s.status.Warnings = append(s.status.Warnings, "transcript sidecar: "+exportErr.Error())
+			s.mu.Unlock()
+			_ = save(p, s.snapshot())
+		}
+	}
+
 	return err
 }
 
@@ -382,6 +421,17 @@ func transcriptionSetupFailure(pin transcription.Intent, err error) *transcripti
 }
 
 func capture(p paths, s *session) error {
+	backend, err := transcriptionBackend(p.backend)
+	if err != nil {
+		return err
+	}
+	return captureWithBackend(p, s, backend)
+}
+
+func captureWithBackend(p paths, s *session, backend liveBackend) error {
+	if s.stopping() {
+		return nil
+	}
 	current := s.snapshot()
 	log, err := os.OpenFile(filepath.Join(current.Directory, "capture.log"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -393,10 +443,6 @@ func capture(p paths, s *session) error {
 	if p.transcribe {
 		cmd.Args = append(cmd.Args, "--stream", "true")
 		if current.Transcription == nil { // A pin write failure already disabled live transcription.
-			backend, err := transcriptionBackend(p.backend)
-			if err != nil {
-				return err
-			}
 			runner, streamErr := backend.start(current.Directory)
 			s.mu.Lock()
 			if streamErr != nil {
@@ -408,16 +454,25 @@ func capture(p paths, s *session) error {
 		}
 	}
 	cmd.Stderr = log
+	s.launchMu.Lock()
+	if s.stopping() {
+		s.launchMu.Unlock()
+		return nil
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		s.launchMu.Unlock()
 		return err
 	}
 	defer stdin.Close()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		s.launchMu.Unlock()
 		return err
 	}
-	if err := cmd.Start(); err != nil {
+	err = cmd.Start()
+	s.launchMu.Unlock()
+	if err != nil {
 		return err
 	}
 	// Go owns the pipe. If Go crashes, EOF tells the helper to finalize and exit.
@@ -427,11 +482,11 @@ func capture(p paths, s *session) error {
 		defer close(stopDone)
 		select {
 		case <-s.stop:
+			stdin.Close()
 			s.mu.Lock()
 			s.status.State = "stopping"
 			s.mu.Unlock()
 			s.indicator.publish(s.snapshot())
-			stdin.Close()
 			select {
 			case <-processDone:
 			case <-time.After(10 * time.Second):
@@ -474,7 +529,7 @@ func capture(p paths, s *session) error {
 			if s.transcriber != nil {
 				s.transcriber.CaptureClock(e.ElapsedSeconds)
 			}
-			if s.status.State == "starting" {
+			if s.status.State == "starting" && !s.stopping() {
 				s.status.State = "recording"
 			}
 		case "progress", "stopped":

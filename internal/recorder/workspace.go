@@ -27,32 +27,34 @@ type meetingNote struct {
 
 var errRecorderTransition = errors.New("recorder is starting or stopping; retry shortly")
 
-// A terminal state can be published before the old process releases its socket
-// and writer lock. Do not allocate another note during that teardown interval.
-func recorderState(p paths) (status, error) {
+// Return idle with recorder.lock still held, including across exec.
+func recorderState(p paths) (*os.File, status, error) {
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		s, err := request(p.socket, "status")
-		if err == nil && (s.State == "starting" || s.State == "recording" || s.State == "stopping") {
-			return s, nil
+		if err == nil && (s.State == "pending" || active(s.State)) {
+			return nil, s, nil
 		}
 		if unavailable(err) {
-			s, err = lastStatus(p)
-			if err == nil {
-				return s, nil
+			if owner, e := lock(p); e == nil {
+				s, e = readLast(p)
+				if e != nil {
+					owner.Close()
+					return nil, status{}, e
+				}
+				return owner, s, nil
 			}
-		}
-		if err != nil && !errors.Is(err, errRecorderTransition) {
-			return status{}, err
+		} else if err != nil {
+			return nil, status{}, err
 		}
 		if time.Now().After(deadline) {
-			return status{}, errRecorderTransition
+			return nil, status{}, errRecorderTransition
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
 }
 
-// All public lifecycle commands share this lock, including low-level record.
+// Serialize start decisions with title, retry and recap. Explicit stop bypasses it.
 // The detached recorder holds its separate writer lock for its entire lifetime.
 func lifecycleLock(p paths) (*os.File, error) {
 	if err := os.MkdirAll(p.home, 0700); err != nil {
@@ -101,13 +103,23 @@ func saveMeeting(p paths, note meetingNote) error {
 }
 
 func newNote(p paths, cfg settings.Settings, now time.Time) (meetingNote, error) {
+	return (*attempt)(nil).newNote(p, cfg, now)
+}
+
+func (a *attempt) newNote(p paths, cfg settings.Settings, now time.Time) (meetingNote, error) {
 	note := meetingNote{Target: navigation.Target{
 		ID: meeting.NewID(), Date: now.Format("2006-01-02"),
 		Session: "trailmix-" + now.Format("2006-01-02"), Window: now.Format("15:04"),
 	}, StartedAt: now}
+	if a != nil {
+		note.ID = a.identity.MeetingID
+	}
 	text, err := noteText(cfg, note.ID, note.Date, now.Format("15:04:05"), "Meeting "+note.Date+" "+now.Format("15:04:05"), os.ReadFile)
 	if err != nil {
 		return note, err
+	}
+	if a != nil && !a.current(p) {
+		return note, transition
 	}
 	return createWorkspaceNote(p, cfg, now, note, text)
 }
@@ -240,30 +252,15 @@ func awaitCapture(p paths, s status) (status, error) {
 	return s, nil
 }
 
-// Reject even a note-free writer before probing devices. Recheck under the
-// same lock after preflight so a competing start cannot cost us a note.
-func idleForQuick(p paths) (*os.File, error) {
-	guard, err := lifecycleLock(p)
-	if err != nil {
-		return nil, err
-	}
-	s, err := recorderState(p)
-	if err != nil || s.Live {
-		guard.Close()
-		if err != nil {
-			return nil, err
-		}
-		return nil, errors.New("recording_conflict: another recording is active; check trailmix status")
-	}
-	return guard, nil
-}
-
 func quick(p paths) error {
-	initial, err := idleForQuick(p)
+	a, _, err := beginStart(p, false)
 	if err != nil {
 		return err
 	}
-	initial.Close()
+	if a == nil {
+		return errors.New("recording_conflict: another recording is active; check trailmix status")
+	}
+	defer a.Close()
 	cfg, err := settings.Read()
 	if err != nil {
 		return err
@@ -271,18 +268,12 @@ func quick(p paths) error {
 	if err := capturePreflight(p, cfg); err != nil {
 		return err
 	}
-	guard, err := idleForQuick(p)
+	note, err := a.newNote(p, cfg, time.Now())
 	if err != nil {
-		return err
-	}
-	note, err := newNote(p, cfg, time.Now())
-	if err != nil {
-		guard.Close()
 		return err
 	}
 	p.transcribe, p.meetingID, p.backend = true, note.ID, cfg.Transcription.Backend
-	s, err := launch(p, "", cfg.Microphone)
-	guard.Close() // Stop must not wait for capture permission.
+	s, err := a.launch(p, "", cfg.Microphone)
 	if err == nil {
 		s, err = awaitCapture(p, s)
 	}
@@ -300,17 +291,30 @@ func quick(p paths) error {
 }
 
 func workspace(p paths, command string) error {
-	s, err := recorderState(p)
+	var s status
+	var a *attempt
+	var err error
+	if command == "open" {
+		var owner *os.File
+		owner, s, err = recorderState(p)
+		if owner != nil {
+			owner.Close()
+		}
+	} else {
+		a, s, err = beginStart(p, command == "toggle")
+	}
 	if err != nil {
 		return err
 	}
-	active := s.Live && (s.State == "starting" || s.State == "recording" || s.State == "stopping")
+	if a != nil {
+		defer a.Close()
+	}
+	if s.State == "pending" {
+		return transition
+	}
+	active := s.Live
 	if active && command == "toggle" {
-		stopped, err := request(p.socket, "stop")
-		if err != nil {
-			return err
-		}
-		return printStatus(stopped)
+		return printStatus(s)
 	}
 	if active {
 		if p.backendExplicit {
@@ -318,6 +322,9 @@ func workspace(p paths, command string) error {
 		}
 		if s.Note == nil {
 			return errors.New("active low-level recording has no meeting note; use trailmix stop first")
+		}
+		if s.joined {
+			return printStatus(s)
 		}
 		return openNote(p, *s.Note, &s)
 	}
@@ -339,7 +346,7 @@ func workspace(p paths, command string) error {
 	if err != nil {
 		return err
 	}
-	note, err := newNote(p, cfg, time.Now())
+	note, err := a.newNote(p, cfg, time.Now())
 	if err != nil {
 		return err
 	}
@@ -347,7 +354,7 @@ func workspace(p paths, command string) error {
 	if !p.backendExplicit {
 		p.backend = cfg.Transcription.Backend
 	}
-	s, err = launch(p, "", cfg.Microphone)
+	s, err = a.launch(p, "", cfg.Microphone)
 	if err != nil {
 		return fmt.Errorf("%w; note retained at %s; check trailmix status before retrying", err, note.Path)
 	}
@@ -365,30 +372,69 @@ func workspace(p paths, command string) error {
 	if err := printStatus(s); err != nil {
 		return err
 	}
-	if err := navigate(p, nav, note); err != nil {
-		return navigationError(note, &s, err)
+	if err := navigateCurrent(p, nav, note, &s); err != nil {
+		return navigationError(p, note, &s, err)
 	}
 	return nil
 }
 
-// Prepared starts release workspace.lock before editor work. Serialize
-// editor creation with explicit open and ordinary repeated starts, but never
-// queue another lifecycle command behind that work.
-func navigate(p paths, nav *navigation.Navigator, note meetingNote) error {
-	dir, err := os.Open(p.home)
+// Serialize with rename, not with recorder control. Validate after preflight
+// and after waiting for a concurrent open of this same meeting.
+func navigateCurrent(p paths, nav *navigation.Navigator, note meetingNote, live *status) error {
+	guard, err := navigationLock(p, live != nil && p.reservation == "")
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
-	if syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		return errors.New("meeting navigation busy")
+	defer guard.Close()
+	current, err := readMeeting(p, note.ID)
+	if err != nil || current.Path != note.Path {
+		return stateChanged
+	}
+	if err := validateNote(current); err != nil {
+		return err
+	}
+	if live != nil {
+		nav = nav.While(func() bool {
+			now, err := request(p.socket, "status")
+			return err == nil && now.MeetingID == live.MeetingID && now.Directory == live.Directory && (now.State == "starting" || now.State == "recording")
+		})
 	}
 	return nav.Open(note.Target)
 }
 
+func navigate(p paths, nav *navigation.Navigator, note meetingNote) error {
+	guard, err := navigationLock(p, false)
+	if err != nil {
+		return err
+	}
+	defer guard.Close()
+	return nav.Open(note.Target)
+}
+
+// Only navigation and rename share this guard. Export must not queue behind
+// editor readiness. Allow simultaneous live starts to reuse the first pane.
+func navigationLock(p paths, wait bool) (*os.File, error) {
+	dir, err := os.Open(p.home)
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return dir, nil
+		}
+		if !wait || !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
+			dir.Close()
+			return nil, errors.New("meeting navigation busy")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
 func openNote(p paths, note meetingNote, s *status) error {
 	if err := validateNote(note); err != nil {
-		return navigationError(note, s, err)
+		return navigationError(p, note, s, err)
 	}
 	cfg, err := settings.Read()
 	var nav *navigation.Navigator
@@ -396,10 +442,10 @@ func openNote(p paths, note meetingNote, s *status) error {
 		nav, err = navigation.Preflight(p.home, cfg.Terminal)
 	}
 	if err == nil {
-		err = navigate(p, nav, note)
+		err = navigateCurrent(p, nav, note, s)
 	}
 	if err != nil {
-		return navigationError(note, s, err)
+		return navigationError(p, note, s, err)
 	}
 	if s != nil {
 		return printStatus(*s)
@@ -407,10 +453,14 @@ func openNote(p paths, note meetingNote, s *status) error {
 	return cliout.JSON(note, false)
 }
 
-func navigationError(note meetingNote, s *status, err error) error {
+func navigationError(p paths, note meetingNote, s *status, err error) error {
 	state := "note retained"
 	if s != nil {
-		state = "capture remains " + s.State
+		now, probeErr := request(p.socket, "status")
+		if probeErr != nil || now.MeetingID != s.MeetingID || now.Directory != s.Directory || now.State != "recording" {
+			return fmt.Errorf("navigation failed: %w; note: %s; check trailmix status before another action", err, note.Path)
+		}
+		state = "capture remains recording"
 	}
 	return fmt.Errorf("%s; navigation failed: %w; note: %s; tmux attach -t %s; retry with trailmix open, finish with trailmix stop", state, err, note.Path, note.Session)
 }
