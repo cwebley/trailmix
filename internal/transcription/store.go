@@ -42,6 +42,10 @@ type Passage struct {
 }
 
 type TrackStatus struct {
+	MissingUncertainty         bool              `json:"-"`
+	MissingFinals              bool              `json:"-"`
+	MissingEmptyFinals         bool              `json:"-"`
+	missingBounds              []int             // presentation only; keep the original pending values on the wire
 	State                      string            `json:"state"`
 	Error                      string            `json:"error,omitempty"`
 	Finals                     int               `json:"finals"`
@@ -52,6 +56,48 @@ type TrackStatus struct {
 	SubmittedSeconds           float64           `json:"submitted_seconds"`
 	UncertainSubmissionSeconds float64           `json:"uncertain_submission_seconds,omitempty"`
 	EstimatedUSD               float64           `json:"estimated_usd"`
+}
+
+// UnmarshalJSON remembers unavailable counters and pending endpoints.
+// Range itself is embedded in passages and turns, which must decode normally.
+func (t *TrackStatus) UnmarshalJSON(data []byte) error {
+	type plain TrackStatus
+	if err := json.Unmarshal(data, (*plain)(t)); err != nil {
+		return err
+	}
+	t.missingBounds = nil
+	var bounds struct {
+		Uncertain json.RawMessage `json:"uncertain_submission_seconds"`
+		Finals    *int            `json:"finals"`
+		Empty     *int            `json:"empty_finals"`
+		Pending   []struct {
+			Start *float64 `json:"start_seconds"`
+			End   *float64 `json:"end_seconds"`
+		} `json:"incomplete_ranges"`
+	}
+	if err := json.Unmarshal(data, &bounds); err != nil {
+		return err
+	}
+	t.MissingUncertainty = string(bounds.Uncertain) == "null"
+	t.MissingFinals, t.MissingEmptyFinals = bounds.Finals == nil, bounds.Empty == nil
+	for i, b := range bounds.Pending {
+		if b.Start == nil || b.End == nil {
+			t.missingBounds = append(t.missingBounds, i)
+		}
+	}
+	return nil
+}
+
+// PendingForDisplay returns a copy with unknown intervals marked empty.
+// Retain IDs so a final can still retire its pending entry.
+func (t TrackStatus) PendingForDisplay() []Range {
+	pending := slices.Clone(t.Pending)
+	for _, i := range t.missingBounds {
+		if i < len(pending) {
+			pending[i].Start, pending[i].End = 0, 0
+		}
+	}
+	return pending
 }
 
 type Status struct {
@@ -362,6 +408,24 @@ func (s *store) snapshot() Status {
 	return result
 }
 
+// A ledger can add accounting-only tracks, not evidence of counted finals.
+func applySavedUsage(u usageData, state *Status) {
+	missing := make(map[string]bool)
+	for _, name := range []string{"microphone", "system"} {
+		_, ok := state.Tracks[name]
+		missing[name] = !ok
+	}
+	u.apply(state)
+	for name, absent := range missing {
+		t := state.Tracks[name]
+		t.MissingUncertainty = false
+		if absent {
+			t.MissingFinals, t.MissingEmptyFinals = true, true
+		}
+		state.Tracks[name] = t
+	}
+}
+
 func readStatus(root string) (Status, error) {
 	var state Status
 	data, statusErr := os.ReadFile(filepath.Join(root, "status.json"))
@@ -394,7 +458,7 @@ func readStatus(root string) (Status, error) {
 				state.State = "streaming"
 			}
 		}
-		usage.apply(&state)
+		applySavedUsage(usage, &state)
 	} else if statusErr != nil {
 		if errors.Is(usageErr, os.ErrNotExist) {
 			return state, statusErr

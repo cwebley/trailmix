@@ -14,6 +14,7 @@ import (
 type coverageAssessment struct {
 	Problem string `json:"problem,omitempty"`
 	*CoverageFacts
+	Display *healthDisplay `json:"health_display,omitempty"`
 }
 
 type CoverageFacts struct {
@@ -158,20 +159,8 @@ func (a coverageAssessment) print() {
 		fmt.Println("Coverage unknown:", a.Problem)
 		return
 	}
-	fmt.Printf("Capture warning=%t transcription incomplete=%t\n", a.CaptureWarning, a.Incomplete)
-	for _, c := range a.Tracks {
-		last := "unknown"
-		if c.Last != nil {
-			last = fmt.Sprintf("%.9gs", *c.Last)
-		}
-		fmt.Printf("%s: %s, last audio=%s, finals=%d (textless=%d)\n", c.Name, c.State, last, c.Finals, c.Empty)
-		if detail := c.summary(); detail != "" {
-			fmt.Println(" ", detail)
-		}
-		if len(c.Pending) > 1 {
-			for _, r := range c.Pending {
-				fmt.Println("   ", r)
-			}
-		}
+	fmt.Println(a.Display.Summary)
+	for _, line := range a.Display.Details {
+		fmt.Println(" ", line)
 	}
 }

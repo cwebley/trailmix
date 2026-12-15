@@ -210,7 +210,11 @@ local function render(view)
     local function relocate(row)
       return rows[(view.keys or {})[row]] or math.min(row, #result.lines)
     end
-    for _, at in pairs(saved) do at.lnum, at.topline = relocate(at.lnum), relocate(at.topline) end
+    for _, at in pairs(saved) do
+      at.lnum = relocate(at.lnum)
+      -- Keep the stale banner above the old title visible at the top.
+      if not (view.failure and at.topline == 1) then at.topline = relocate(at.topline) end
+    end
     vim.bo[view.buffer].readonly = false
     vim.bo[view.buffer].modifiable = true
     vim.api.nvim_buf_set_lines(view.buffer, 0, -1, false, result.lines)
@@ -266,7 +270,7 @@ refresh = function(view)
         view.failure = tostring(problem)
       else
         view.failure, view.snapshot, view.read = nil, snapshot, read
-        if view.follow == nil then view.follow = snapshot.transcription.state == "streaming" end
+        if view.follow == nil then view.follow = display.status(snapshot).state == "streaming" end
       end
       if view.failure then view.failure = view.failure:gsub("[\r\n]", " "):sub(1, 300) end
       render(view)
@@ -296,7 +300,7 @@ end
 
 local function show_health(view)
   if not view.snapshot then notify("transcription health is unavailable until a snapshot loads"); return end
-  local lines = display.details(view.snapshot)
+  local lines = display.details(view.snapshot, view.failure)
   local width = math.max(1, math.min(vim.o.columns - 4, 76))
   local height = math.max(1, math.min(vim.o.lines - 4, #lines))
   local buffer = vim.api.nvim_create_buf(false, true)

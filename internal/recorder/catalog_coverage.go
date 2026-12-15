@@ -3,6 +3,7 @@ package recorder
 import (
 	"encoding/json"
 	"os"
+	"time"
 
 	"github.com/cwebley/trailmix/internal/transcription"
 	"golang.org/x/sys/unix"
@@ -90,12 +91,14 @@ func (p *pendingMetadata) UnmarshalJSON(data []byte) error {
 
 type coverageStatus struct {
 	savedStatus
-	Tracks map[string]struct {
+	UsageUnavailable bool      `json:"usage_unavailable"`
+	UpdatedAt        time.Time `json:"updated_at"`
+	Tracks           map[string]struct {
 		State       string                  `json:"state"`
 		Error       string                  `json:"error"`
-		Finals      int                     `json:"finals"`
-		Empty       int                     `json:"empty_finals"`
-		Uncertain   float64                 `json:"uncertain_submission_seconds"`
+		Finals      *int                    `json:"finals"`
+		Empty       *int                    `json:"empty_finals"`
+		Uncertain   json.RawMessage         `json:"uncertain_submission_seconds"`
 		Provisional map[string]ignoredValue `json:"provisional"`
 		Pending     []pendingMetadata       `json:"incomplete_ranges"`
 	} `json:"tracks"`
@@ -109,18 +112,23 @@ func (i catalogItem) readCoverage(path string) coverageAssessment {
 	}
 	defer d.Close()
 	var h *captureHealth
+	var sessionStatus json.RawMessage
 	if i.Capture.Source != "" {
 		var session struct {
-			State    string           `json:"state"`
-			Error    string           `json:"error"`
-			Warnings []string         `json:"warnings"`
-			Tracks   map[string]track `json:"tracks"`
-			Capture  *captureHealth   `json:"capture"`
+			State         string           `json:"state"`
+			Error         string           `json:"error"`
+			Warnings      []string         `json:"warnings"`
+			Tracks        map[string]track `json:"tracks"`
+			Capture       *captureHealth   `json:"capture"`
+			Transcription json.RawMessage  `json:"transcription"`
 		}
-		if d.metadata("session.json", &session) != "" {
+		data, problem := d.read("session.json", 1<<20)
+		if problem != "" || !decodeCatalog(data, &session) {
 			return bad
 		}
+		sessionStatus = session.Transcription
 		h = coverageHealthFor(status{State: session.State, Error: session.Error, Warnings: session.Warnings, Tracks: session.Tracks, Capture: session.Capture})
+		h.noteMissingBounds(data)
 		if h.LastCapturedSeconds != nil && *h.LastCapturedSeconds < 0 {
 			return bad
 		}
@@ -130,8 +138,32 @@ func (i catalogItem) readCoverage(path string) coverageAssessment {
 			}
 		}
 	}
+	var extraErrors map[string]bool
+	var sessionUpdated time.Time
+	// A final persistence error may have reached only session.json.
+	// Keep the published counters and raw coverage fields unchanged.
+	if i.Transcription.Source != "recovered" && len(sessionStatus) != 0 {
+		var newer struct {
+			ID        string    `json:"meeting_id"`
+			UpdatedAt time.Time `json:"updated_at"`
+			Tracks    map[string]struct {
+				Error string `json:"error"`
+			} `json:"tracks"`
+		}
+		if json.Unmarshal(sessionStatus, &newer) != nil {
+			return bad
+		}
+		sessionUpdated = newer.UpdatedAt
+		if newer.ID != "" && newer.ID != i.ID {
+			return bad
+		}
+		extraErrors = map[string]bool{}
+		for _, name := range []string{"microphone", "system"} {
+			extraErrors[name] = newer.Tracks[name].Error != ""
+		}
+	}
 	if i.Transcription.Source == "" {
-		return assessCoverage(h, transcription.Status{})
+		return displayWithSessionErrors(h, transcription.Status{}, extraErrors)
 	}
 	tx, code := d.child("transcription")
 	if code != "" {
@@ -153,16 +185,28 @@ func (i catalogItem) readCoverage(path string) coverageAssessment {
 	if saved.ID != i.ID || saved.State != i.Transcription.State {
 		return bad
 	}
-	s := transcription.Status{State: saved.State, Tracks: map[string]transcription.TrackStatus{}}
+	if !sessionUpdated.After(saved.UpdatedAt) {
+		extraErrors = nil
+	}
+	s := transcription.Status{State: saved.State, UsageUnavailable: saved.UsageUnavailable, Tracks: map[string]transcription.TrackStatus{}}
 	for _, name := range []string{"microphone", "system"} {
 		t, ok := saved.Tracks[name]
 		if !ok {
 			continue
 		}
-		if t.Finals < 0 || t.Empty < 0 || t.Empty > t.Finals || t.Uncertain < 0 {
+		track := transcription.TrackStatus{State: t.State, Error: t.Error, MissingFinals: t.Finals == nil, MissingEmptyFinals: t.Empty == nil, MissingUncertainty: string(t.Uncertain) == "null", Provisional: map[string]string{}}
+		if len(t.Uncertain) > 0 && json.Unmarshal(t.Uncertain, &track.UncertainSubmissionSeconds) != nil {
 			return bad
 		}
-		track := transcription.TrackStatus{State: t.State, Error: t.Error, Finals: t.Finals, EmptyFinals: t.Empty, UncertainSubmissionSeconds: t.Uncertain, Provisional: map[string]string{}}
+		if t.Finals != nil {
+			track.Finals = *t.Finals
+		}
+		if t.Empty != nil {
+			track.EmptyFinals = *t.Empty
+		}
+		if track.Finals < 0 || track.EmptyFinals < 0 || track.EmptyFinals > track.Finals || track.UncertainSubmissionSeconds < 0 {
+			return bad
+		}
 		for key := range t.Provisional {
 			track.Provisional[key] = ""
 		}
@@ -171,5 +215,5 @@ func (i catalogItem) readCoverage(path string) coverageAssessment {
 		}
 		s.Tracks[name] = track
 	}
-	return assessCoverage(h, s)
+	return displayWithSessionErrors(h, s, extraErrors)
 }

@@ -441,11 +441,20 @@ func transcriptCommand(p paths, args []string) error {
 		fmt.Fprintln(os.Stderr, "Transcript exported to", path)
 	}
 	if asJSON {
-		return cliout.JSON(snapshot, false)
+		return cliout.JSON(struct {
+			transcriptSnapshot
+			Display healthDisplay         `json:"health_display"`
+			Replay  *transcription.Status `json:"published_transcription,omitempty"`
+		}{snapshot, snapshot.health(), snapshot.replay}, false)
 	}
-	passages, state := snapshot.Passages, snapshot.Transcription
+	passages, state := snapshot.Passages, snapshot.presentationStatus()
 	fmt.Printf("Transcription: %s (%s)\n", state.State, state.Model)
-	fmt.Print(captureSummary(snapshot.Capture))
+	display := displayCoverage(snapshot.Capture, state).Display
+	fmt.Println(display.Summary)
+	fmt.Print(snapshot.displayCaptureSummary())
+	for _, detail := range display.Details {
+		fmt.Println(detail)
+	}
 	shown := false
 	for _, passage := range passages {
 		if strings.TrimSpace(passage.Text) == "" {
@@ -461,9 +470,6 @@ func transcriptCommand(p paths, args []string) error {
 		t := state.Tracks[name]
 		if t.Error != "" {
 			fmt.Printf("%s: %s\n", name, t.Error)
-		}
-		for _, gap := range t.Pending {
-			fmt.Printf("[incomplete %.2f–%.2f %s]\n", gap.Start, gap.End, name)
 		}
 		for _, text := range t.Provisional {
 			fmt.Printf("[provisional %s] %s\n", name, text)

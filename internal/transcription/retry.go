@@ -113,17 +113,23 @@ func readRecovered(root string) (recoveredTranscript, error) {
 	if err != nil || u.MeetingID != result.Status.MeetingID || u.Backend != result.Status.Backend || u.Model != result.Status.Model {
 		result.Status.UsageUnavailable = true
 	} else {
-		u.apply(&result.Status)
+		applySavedUsage(u, &result.Status)
 	}
 	return result, nil
 }
 
 // ReadWithCitationAnchors returns a single published transcript snapshot.
 func ReadWithCitationAnchors(dir string) ([]Passage, Status, map[string]CitationAnchor, error) {
+	passages, state, anchors, _, err := ReadPublished(dir)
+	return passages, state, anchors, err
+}
+
+// ReadPublished also reports whether the same snapshot came from recovered.json.
+func ReadPublished(dir string) ([]Passage, Status, map[string]CitationAnchor, bool, error) {
 	root := filepath.Join(dir, "transcription")
 	recovered, err := readRecovered(root)
 	if !errors.Is(err, os.ErrNotExist) {
-		return recovered.Passages, recovered.Status, recovered.Anchors, err
+		return recovered.Passages, recovered.Status, recovered.Anchors, true, err
 	}
 	state, err := readStatus(root)
 	var passages []Passage
@@ -133,9 +139,9 @@ func ReadWithCitationAnchors(dir string) ([]Passage, Status, map[string]Citation
 	// The first replacement may publish and remove the original files while
 	// an editor refresh was reading them. Prefer the atomic snapshot if so.
 	if replacement, replacementErr := readRecovered(root); !errors.Is(replacementErr, os.ErrNotExist) {
-		return replacement.Passages, replacement.Status, replacement.Anchors, replacementErr
+		return replacement.Passages, replacement.Status, replacement.Anchors, true, replacementErr
 	}
-	return passages, state, nil, err
+	return passages, state, nil, false, err
 }
 
 func retryRecording(ctx context.Context, r *Runner, pin Intent, guard *os.File, track func(string) error) (Status, error) {

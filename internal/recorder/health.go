@@ -12,6 +12,9 @@ import (
 // transcribed successfully even when recording ended unexpectedly. Times are
 // observed buffer boundaries, not claims that every sample before them exists.
 type captureHealth struct {
+	displayWarnings     []string
+	sessionFailed       bool
+	missingBounds       map[string]bool                // presentation only, not part of the v1 snapshot
 	Discontinuities     map[string]int                 `json:"discontinuities,omitempty"`
 	State               string                         `json:"state"`
 	Error               string                         `json:"error,omitempty"`
@@ -85,6 +88,7 @@ func (o captureOrigin) capturedAt(seconds float64) *time.Time {
 // them for recovery, but the recorder already saves them on the raw tracks.
 func coverageHealthFor(s status) *captureHealth {
 	h := captureHealthFor(s)
+	h.sessionFailed = s.Capture != nil && (s.State == "failed" || s.Error != "")
 	counts := make(map[string]int)
 	for _, name := range []string{"microphone", "system"} {
 		if n := max(h.Discontinuities[name], s.Tracks[name].Gaps); n > 0 {
@@ -102,6 +106,9 @@ func captureHealthFor(s status) *captureHealth {
 	if s.Capture != nil {
 		result := *s.Capture
 		result.CaptureOriginAt = s.CaptureOriginAt
+		// Preserve cached-only reasons through interruptStatus without
+		// changing the serialized warning list.
+		result.displayWarnings = append(append([]string(nil), s.Capture.displayWarnings...), s.Capture.Warnings...)
 		result.Warnings = append([]string(nil), s.Warnings...)
 		// Older cached health used Go startup as its origin. Preserve the frozen
 		// capture outcome and relative boundaries, but never trust cached wall

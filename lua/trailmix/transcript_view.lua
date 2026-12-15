@@ -12,12 +12,28 @@ local function number(value)
   return type(value) == "number" and value >= 0 and value < math.huge
 end
 
+function M.status(snapshot)
+  return snapshot.published_transcription or snapshot.transcription
+end
+
 -- Validate before touching the buffer, so a failed refresh retains the last
 -- usable transcript instead of displaying another meeting or partial garbage.
 function M.validate(snapshot, id)
   assert(type(snapshot) == "table" and snapshot.meeting_id == id, "transcript meeting identity mismatch")
-  local state = snapshot.transcription
-  assert(type(state) == "table" and state.meeting_id == id and type(state.state) == "string" and type(state.tracks) == "table", "invalid transcription status")
+  local health = snapshot.health_display
+  if health ~= nil then
+    local function label(s) return type(s) == "string" and s ~= "" and not s:find("[\r\n]") end
+    assert(type(health) == "table" and label(health.summary) and type(health.warning) == "boolean"
+      and type(health.details) == "table" and vim.islist(health.details), "invalid health display")
+    assert(health.missing_bounds == nil or type(health.missing_bounds) == "table", "invalid missing bounds")
+    for _, line in ipairs(health.details) do assert(label(line), "invalid health detail") end
+  end
+  local state = M.status(snapshot)
+  if health and type(state) == "table" and (state.tracks == nil or state.tracks == vim.NIL) then
+    state.tracks = vim.empty_dict()
+  end
+  assert(type(state) == "table" and state.meeting_id == id and type(state.state) == "string" and type(state.tracks) == "table"
+    and not vim.islist(state.tracks), "invalid transcription status")
   assert(type(snapshot.passages) == "table" and vim.islist(snapshot.passages), "invalid passages")
   if snapshot.duration_seconds ~= nil then assert(number(snapshot.duration_seconds), "invalid meeting duration") end
   if snapshot.capture ~= nil then
@@ -46,10 +62,14 @@ function M.validate(snapshot, id)
   end
   for _, name in ipairs({ "microphone", "system" }) do
     local track = state.tracks[name]
+    if health and track == nil then track = { state = "missing" } end
     assert(type(track) == "table" and type(track.state) == "string", "invalid track status")
     assert(track.error == nil or type(track.error) == "string", "invalid track error")
+    local function endpoint(n)
+      return number(n) or (health and type(n) == "number" and n < 0 and n > -math.huge)
+    end
     for _, gap in ipairs(track.incomplete_ranges or {}) do
-      assert(type(gap.id) == "string" and number(gap.start_seconds) and number(gap.end_seconds), "invalid incomplete range")
+      assert(type(gap.id) == "string" and endpoint(gap.start_seconds) and endpoint(gap.end_seconds), "invalid incomplete range")
     end
     for key, text in pairs(track.provisional or {}) do
       assert(type(key) == "string" and type(text) == "string", "invalid provisional text")
@@ -66,7 +86,7 @@ local function incomplete_by_track(snapshot)
   for _, passage in ipairs(snapshot.passages) do finals[passage.id] = true end
   for _, name in ipairs(tracks) do
     local gaps = {}
-    for _, gap in ipairs(snapshot.transcription.tracks[name].incomplete_ranges or {}) do
+    for _, gap in ipairs(M.status(snapshot).tracks[name].incomplete_ranges or {}) do
       if not finals[gap.id] then gaps[#gaps + 1] = gap end
     end
     incomplete[name] = gaps
@@ -74,11 +94,29 @@ local function incomplete_by_track(snapshot)
   return incomplete
 end
 
-function M.details(snapshot)
-  local lines = { "Transcription health · " .. snapshot.transcription.state, "q or Esc: close · Snapshot at open", "" }
+function M.details(snapshot, failure)
+  local health = snapshot.health_display
+  if health then
+    local lines = { health.summary, "q or Esc: close · Snapshot at open", "" }
+    if failure then table.insert(lines, 1, "Stale · refresh failed: " .. failure) end
+    vim.list_extend(lines, health.details)
+    local function problem(name, message)
+      if message and message ~= "" then
+        vim.list_extend(lines, vim.split(name .. ": " .. message, "\n", { plain = true }))
+      end
+    end
+    if snapshot.capture then
+      problem("Capture error", snapshot.capture.error)
+      for _, warning in ipairs(snapshot.capture.warnings or {}) do problem("Capture warning", warning) end
+    end
+    for _, name in ipairs(tracks) do problem(name, (M.status(snapshot).tracks[name] or {}).error) end
+    return lines
+  end
+  local lines = { "Transcription health · " .. M.status(snapshot).state, "q or Esc: close · Snapshot at open", "" }
+  if failure then table.insert(lines, 1, "Stale · refresh failed: " .. failure) end
   local incomplete = incomplete_by_track(snapshot)
   for _, name in ipairs(tracks) do
-    local track, gaps = snapshot.transcription.tracks[name], incomplete[name]
+    local track, gaps = M.status(snapshot).tracks[name], incomplete[name]
     lines[#lines + 1] = name .. " · " .. track.state
     if track.error and track.error ~= "" then
       vim.list_extend(lines, vim.split(track.error, "\n", { plain = true }))
@@ -101,28 +139,40 @@ function M.render(id, snapshot, following, failure)
       if highlight then result.highlights[#result.highlights + 1] = { row = row, group = highlight } end
     end
   end
-  local state = snapshot and snapshot.transcription
+  local state = snapshot and M.status(snapshot)
+  if failure then add("failure", "Refresh failed: " .. failure .. (snapshot and " · showing last snapshot (stale)" or ""), "WarningMsg") end
+  local health = snapshot and snapshot.health_display
   add("title", "Transcript · " .. (state and state.state or (failure and "unavailable" or "loading")) .. " · " .. (following and "following latest" or "paused"), "Title")
   add("meeting", "Meeting " .. id, "Comment")
   add("help", "G: follow latest   d: transcription health   q: close   /: search", "Comment")
+  if health then
+    add("capture-state", (failure and "Stale · " or "") .. health.summary, (failure or health.warning) and "WarningMsg" or "Comment")
+  end
   if snapshot and snapshot.capture then
     local capture = snapshot.capture
-    local unhealthy = capture.state == "failed" or capture.state == "interrupted"
-    add("capture-state", "Capture: " .. capture.state .. " · transcription: " .. state.state, unhealthy and "WarningMsg" or "Comment")
+    if not health then
+      local unhealthy = capture.state == "failed" or capture.state == "interrupted"
+      add("capture-state", (failure and "Stale · " or "") .. "Capture: " .. capture.state .. " · transcription: " .. state.state, (failure or unhealthy) and "WarningMsg" or "Comment")
+    end
     if capture.error and capture.error ~= "" then add("capture-error", "Capture error: " .. capture.error, "WarningMsg") end
-    local boundary = capture.last_captured_seconds and M.clock(capture.last_captured_seconds) or "unknown, no buffer telemetry"
-    if capture.last_captured_at then boundary = boundary .. " · approximately " .. capture.last_captured_at end
+    local missing = health and health.missing_bounds or {}
+    local last = capture.last_captured_seconds
+    if missing.overall then last = nil end
+    local boundary = last and M.clock(last) or "unknown, no buffer telemetry"
+    if last and capture.last_captured_at then boundary = boundary .. " · approximately " .. capture.last_captured_at end
     add("capture-boundary", "Last observed audio: " .. boundary, "Comment")
     for _, name in ipairs({ "microphone", "system" }) do
       local track = capture.tracks[name]
-      if track then add("capture-track:" .. name, name .. " last observed audio: " .. M.clock(track.last_captured_seconds), "Comment") end
+      if track then
+        local observed = missing[name] and "unknown" or M.clock(track.last_captured_seconds)
+        add("capture-track:" .. name, name .. " last observed audio: " .. observed, "Comment")
+      end
     end
     for index, warning in ipairs(capture.warnings or {}) do
       add("capture-warning:" .. index, "Capture warning: " .. warning, "WarningMsg")
     end
   end
-  if failure then add("failure", "Refresh failed: " .. failure .. (snapshot and " · showing last snapshot" or ""), "WarningMsg") end
-  if snapshot then
+  if snapshot and not health then
     local incomplete = incomplete_by_track(snapshot)
     for _, name in ipairs(tracks) do
       local track, count = state.tracks[name], #incomplete[name]
@@ -152,10 +202,13 @@ function M.render(id, snapshot, following, failure)
   end
   if #result.passages == 0 then add("empty", "No finalized transcript text yet.", "Comment") end
   for _, name in ipairs(tracks) do
-    local provisional = state.tracks[name].provisional or {}
+    local provisional = (state.tracks[name] or {}).provisional or {}
     for _, key in ipairs(vim.fn.sort(vim.tbl_keys(provisional))) do
       if vim.trim(provisional[key]) ~= "" then
-        add("provisional-heading:" .. name .. key, name .. " · Transcribing…", "Comment")
+        local saved = state.state == "interrupted" or (snapshot.capture and snapshot.capture.state == "interrupted")
+          or (health and state.state ~= "streaming" and state.tracks[name].state ~= "streaming")
+        local label = saved and "Last saved preview" or "Transcribing…"
+        add("provisional-heading:" .. name .. key, (failure and "Stale · " or "") .. name .. " · " .. label, (failure or saved) and "WarningMsg" or "Comment")
         add("provisional:" .. name .. key, provisional[key], "Comment")
         result.latest = #result.lines
         add("provisional-gap:" .. name .. key, "")

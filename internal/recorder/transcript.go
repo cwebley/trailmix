@@ -15,6 +15,8 @@ import (
 // A read-only snapshot for editor clients. Meeting selection never falls back
 // to the latest recording, and finalized passage identities survive reopening.
 type transcriptSnapshot struct {
+	// Presentation only. Keep the original v1 session preference for other consumers.
+	replay          *transcription.Status
 	MeetingID       string                                  `json:"meeting_id"`
 	Duration        *float64                                `json:"duration_seconds,omitempty"`
 	Passages        []transcription.Passage                 `json:"passages"`
@@ -32,7 +34,7 @@ func readTranscript(dir, expectedID string) (transcriptSnapshot, error) {
 	if id == "" || (expectedID != "" && id != expectedID) {
 		return result, errors.New("recording meeting identity mismatch")
 	}
-	passages, state, anchors, err := transcription.ReadWithCitationAnchors(dir)
+	passages, state, anchors, recovered, err := transcription.ReadPublished(dir)
 	if err != nil {
 		return result, fmt.Errorf("read transcript: %w", err)
 	}
@@ -77,10 +79,14 @@ func readTranscript(dir, expectedID string) (transcriptSnapshot, error) {
 		interruptStatus(&session)
 	}
 	result.Capture = coverageHealthFor(session)
+	result.Capture.noteMissingBounds(data)
 	// A final session can retain a persistence error newer than status.json.
 	if session.Transcription != nil && session.Transcription.UpdatedAt.After(state.UpdatedAt) {
 		if session.Transcription.MeetingID != "" && session.Transcription.MeetingID != id {
 			return result, errors.New("session transcript identity mismatch")
+		}
+		if recovered {
+			result.replay = &state
 		}
 		result.Transcription = *preferTranscriptionStatus(session.Transcription, &state)
 		result.Transcription.MeetingID = id
@@ -105,9 +111,13 @@ func preferTranscriptionStatus(session, latest *transcription.Status) *transcrip
 			result.Tracks[name] = track
 		}
 		for name, account := range latest.Tracks {
-			t := result.Tracks[name]
+			t, ok := result.Tracks[name]
+			if !ok {
+				t.MissingFinals, t.MissingEmptyFinals = true, true
+			}
 			t.SubmittedSeconds = account.SubmittedSeconds
 			t.UncertainSubmissionSeconds = account.UncertainSubmissionSeconds
+			t.MissingUncertainty = account.MissingUncertainty
 			t.EstimatedUSD = account.EstimatedUSD
 			result.Tracks[name] = t
 		}
