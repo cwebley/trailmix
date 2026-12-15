@@ -1,25 +1,33 @@
 ---
 name: trailmix-review
-description: Before reporting completed TrailMix code, tests, tooling or documentation, get a read-only Claude Opus review in Rex, fix verified findings and repeat until approved or blocked. Also use for explicit TrailMix review requests.
+description: Before reporting completed TrailMix code, tests, tooling or documentation, get a read-only review in Rex, fix verified findings and repeat until approved or blocked. Also use for explicit TrailMix review requests.
 ---
 
 # TrailMix completion review
 
-The implementing Pi agent owns changes and checks. Claude Code independently reviews a frozen packet in a new background Rex tab. It gets no repository tools. This is a completion check, not permission to ship or a substitute for the user's design review.
+The implementing Pi agent owns changes and checks. The selected CLI independently reviews a frozen packet in a new background Rex tab. It gets no repository tools. This is a completion check, not permission to ship or a substitute for the user's design review.
 
 ## When to run
 
 Use after local checks, before handing changed work back. Do not recurse from reviewers or delegated workers. Skip for discussion, investigation, plans without file changes, incident handoffs, explicit opt-outs and tasks forbidding external calls. Never run on a work machine or if uncertain. Respect narrower instructions for this task. A missing opt-in marker means disabled. Never create or replace it on your own.
 
-Only the opted-in personal checkout has standing permission for automatic review within the budget below. Calls use quota and may cost money. Do not switch providers, accounts or models. If Rex, Claude, permission or a safe review scope is unavailable, report the missing review and stop. Do not call another reviewer as a substitute.
+Only the opted-in personal checkout has standing permission for automatic review within the budget below. Calls use quota and may cost money. Do not switch providers, accounts or models. If Rex, the selected CLI, permission or a safe review scope is unavailable, report the missing review and stop. Do not call another reviewer as a substitute.
+
+## Choose the reviewer
+
+Use Claude Code with Opus by default. Only on explicit user instruction, select Pi for this personal checkout by writing the single word `pi` to `.git/trailmix-review-backend`. Remove that selector to switch back to Claude on request. Never change the opt-in marker. The selector is local, not a repository default, and grants no review permission. Do not switch on errors. Reviewer switches do not reset the session budget.
+
+Pi uses a new CLI process with `openai/gpt-6.3-astra` at high thinking effort. This is an independent session, not necessarily a different model from the implementer. The worker supplies a private agent directory with a temporary link to the existing Pi login at `~/.pi/agent/auth.json`. Pi can refresh that login normally. No credential is copied into the packet. The CLI gets no tools, extensions, MCP, context files, templates, skills or persistent session. Agent retry and compaction are disabled. Offline startup disables catalog updates, not the requested model call. A single settled run, exact input, provider, model and completed assistant text are required. A Pi exit is not the Claude retry exception.
 
 ## Review budget
 
-The implementing agent tracks three counters for the entire task. The helper runs one attempt and never retries itself. Carry counts forward across fixes, fresh tabs, interruptions and handoffs. If counts are unknown, stop and reconcile with the user.
+Start each fresh implementing session with zero calls, completed rounds and infrastructure retries. Keep the counts across fixes, reviewer processes, Rex tabs, compaction and resuming the same session. Preserve prior findings, fixes, verdicts, digests and counts as history. A new session does not resolve an uncertain send. If current counts or completion are unclear, stop and reconcile with the user.
 
-- **Five calls maximum.** Count each live `--send` attempt before launching, even if it fails. Local previews and synthetic tests are free of this limit.
-- **Three completed rounds maximum.** Count a validated reviewer verdict for the submitted snapshot, including a reviewer-issued `BLOCKED`. A helper failure without a validated review consumes a call but not a completed round.
-- **Two infrastructure retries maximum.** A replacement call after a failed attempt counts as both a call and a retry. A normal follow-up after `NEEDS_WORK` counts as a call, not a retry. Consuming the last retry does not prevent a normal follow-up within the other limits.
+The helper runs one attempt and never retries itself. The session budget covers all live calls, including retries. At eight calls, stop unless the user explicitly authorizes additional calls for this session. Record the extension and count each additional call. If the user does not specify a number, permission to run another review covers one call. No extension waives the safeguards below.
+
+- **Calls.** Count each live `--send` attempt before launching, even if it fails. Local previews and synthetic tests are free of this limit.
+- **Completed rounds.** Count a validated reviewer verdict for the submitted snapshot, including a reviewer-issued `BLOCKED`. A helper failure without a validated review consumes a call but not a completed round.
+- **Infrastructure retries.** A replacement call after a failed attempt counts as both a call and a retry. A normal follow-up after `NEEDS_WORK` counts as a call, not a retry.
 
 Before each send check all applicable limits and authorization. Never automatically retry a timeout, disconnect or any uncertain completion. Stop, reconcile the prior request and ask the user before any further call. Do not retry around a known permission, model, snapshot, quota, authentication or safety failure.
 
@@ -27,7 +35,7 @@ If the helper returns `BLOCKED` with the exact `reason` `review worker: Claude e
 
 For other infrastructure failures, retry automatically only after confirming the attempt ended and correcting a known cause, such as fixing a response parser. Recheck scope, run checks and preview again first.
 
-Example: failure, successful retry with findings, follow-up with findings, follow-up approval uses four calls, three completed rounds and one retry. If the third completed round still needs work, address verified findings locally and escalate without a fourth round, even if calls remain.
+Example: failure, successful retry with findings, follow-up with findings, follow-up approval uses four calls, three completed rounds and one retry. If the eighth call returns findings, address verified issues locally and ask before sending again unless the user has already extended the budget.
 
 ## Prepare the packet
 
@@ -52,7 +60,7 @@ python3 -B .pi/skills/trailmix-review/review.py <<'REQUEST'
 REQUEST
 ```
 
-The default is a local preview. Verify paths, size and digest. Repeat with **identical stdin** and `--send PREVIEW_SHA256`, substituting the returned digest. Allow 700 seconds for the bash tool. Use the installed Rex CLI directly through the helper, never terminal keystrokes, pane scraping or polling. The helper uses `rex run --wait --focus=false`, a private temporary working directory, a fresh `claude -p --model opus` and a separate result file. It removes the temporary packet on normal return. No reviewer output is executed. The tab normally closes on exit. Read the returned JSON even for nonzero exit.
+The default is a local preview. Verify paths, size, reviewer and digest. The digest identifies packet bytes, not the reviewer. Repeat with **identical stdin** and `--reviewer NAME --send PREVIEW_SHA256`, substituting the preview reviewer and digest. The reviewer argument is mandatory for live sends. Stop on an unexpected reviewer. Allow 700 seconds for the bash tool. Use the installed Rex CLI directly through the helper, never terminal keystrokes, pane scraping or polling. The helper uses `rex run --wait --focus=false`, a private temporary working directory, a fresh `claude -p --model opus` or `pi --mode json` and a separate result file. It removes the temporary packet on normal return. No reviewer output is executed. The tab normally closes on exit. Read the returned JSON even for nonzero exit.
 
 ## Decide and iterate
 
@@ -64,6 +72,6 @@ Stop and escalate if approval is missing when any applicable limit prevents anot
 
 ## Local verification and limits
 
-Run `python3 -B .pi/skills/trailmix-review/test_review.py -v` for synthetic tests. No real Rex or Claude is used. The personal opt-in is `.git/trailmix-review-personal`, bound to the checkout path and `.git` inode. Remove it to disable future automatic calls. A clone or moved checkout requires fresh confirmation. This marker is a consent reminder, not machine authentication.
+Run `python3 -B .pi/skills/trailmix-review/test_review.py -v` for synthetic tests. No real Rex, Pi or Claude is used. The personal opt-in is `.git/trailmix-review-personal`, bound to the checkout path and `.git` inode. Remove it to disable future automatic calls. A clone or moved checkout requires fresh confirmation. This marker is a consent reminder, not machine authentication.
 
-The `opus` alias requests the installed Claude Code's Opus selection, not a pinned version. Report the model identifiers actually returned. The helper requests no tools, no persistent chat, empty settings sources and no external MCP servers. This is not an OS sandbox or a guarantee about provider retention, billing or managed policy. Verify the first real response and client compatibility on an authorized task. Never relax safeguards to get a response.
+The `opus` alias requests the installed Claude Code's Opus selection, not a pinned version. Report the model identifiers actually returned. For Claude the helper requests no tools, no persistent chat, empty settings sources and no external MCP servers. This is not an OS sandbox or a guarantee about provider retention, billing or managed policy. Verify the first real response and client compatibility on an authorized task. Never relax safeguards to get a response.
