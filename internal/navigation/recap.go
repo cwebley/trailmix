@@ -18,6 +18,7 @@ import (
 // Arbitrary external editors cannot be discovered reliably. Recap generation
 // never writes the main note. Automatic naming also uses CheckTitleSafety.
 type RecapEditorState struct {
+	editor   RestoreTarget
 	Notes    *string
 	Loaded   int
 	Conflict bool
@@ -135,6 +136,7 @@ func RecapEditors(home string, note Target) (RecapEditorState, error) {
       end
       if canonical(path) == want or found > 0 then
         matches[#matches + 1] = {
+          buffer = buf, tick = vim.api.nvim_buf_get_changedtick(buf),
           associated = canonical(path) == want and found == 1 and identities == 1 and not vim.b[buf].trailmix_recap_swap_pending,
           reason = vim.b[buf].trailmix_recap_swap_pending and "meeting note has unresolved swap recovery" or nil,
           notes = table.concat(lines, "\n") .. (vim.bo[buf].endofline and "\n" or ""),
@@ -153,9 +155,10 @@ end)()`
 			PID     int      `json:"pid"`
 			Swaps   []string `json:"swaps"`
 			Matches []struct {
-				Associated bool   `json:"associated"`
-				Notes      string `json:"notes"`
-				Reason     string `json:"reason"`
+				Buffer, Tick int
+				Associated   bool   `json:"associated"`
+				Notes        string `json:"notes"`
+				Reason       string `json:"reason"`
 			} `json:"matches"`
 		}
 		if json.Unmarshal([]byte(out), &response) != nil || response.PID < 2 || (expectedPID != 0 && response.PID != expectedPID) {
@@ -179,6 +182,7 @@ end)()`
 					state.Reason = match.Reason
 				}
 			} else {
+				state.editor = RestoreTarget{socket, response.PID, match.Buffer, match.Tick}
 				text := match.Notes
 				state.Notes = &text
 			}

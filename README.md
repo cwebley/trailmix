@@ -156,6 +156,20 @@ Add `--coverage` before optional `--json` to inspect saved status counters, not 
 
 Check `partial` and `issues` even on exit 0. A damaged entry need not hide the rest of the list. If the selected association is missing, invalid, ambiguous or changed during inspection, `show` exits 1 with a code on stderr and no stdout. For `state_changed`, read again before using the result.
 
+### Revisit a meeting
+
+```sh
+id=$(trailmix meetings pick) && trailmix open --meeting "$id"
+```
+
+The picker needs a terminal on stdin and stderr. Choose a row by number. It prints only the full ID to stdout. Enter or `q` cancels with exit 1 and no ID. For scripts, select a full ID from `meetings list --json` instead.
+
+`open --meeting ID` opens that exact note in tmux and Neovim, including a prepared note or yesterday's note during another recording. It doesn't start capture, change the active recording or fall back to the latest note. The plugin's existing automatic pickup of saved recaps still applies. Use plain `open` to return to the recording.
+
+Explicit open and both saved recap commands check the note through its stored path. They require a regular file up to 32 MiB without hard links or symlinks, including symlinked parent directories. The standard macOS `/tmp` and `/var` aliases work. A linked notes root can work with plain `open` but fail with `note_path_invalid` here. Don't move files by hand to work around this check.
+
+Only one command can select or launch an editor at a time, even for different meetings. If you see `meeting navigation busy`, wait for navigation to finish and retry `open --meeting ID`. A simultaneous start may already be recording despite a navigation error. Check `status` before taking another action. Historical navigation doesn't lock out `stop` or `new`.
+
 ### Naming a meeting
 
 Notes start with second-resolution filenames, such as `10-31-00.md`. By default, the first successful recap selects a short descriptive title for an unnamed note that still has its exact built-in heading and timestamp-only filename. Custom headings, manually assigned names, and custom filenames are preserved. Later recaps do not change the selected name, even if the first rename is still pending. A named note uses the start hour and minute plus a descriptive slug, such as `10-31-engineering-product-standup.md`.
@@ -349,6 +363,19 @@ Automatic insertion defers while a cursor is inside the generated recap region. 
 The first recap's title is selected automatically for eligible unnamed notes, then applied through the safe rename transaction once editors close. Generated title suggestions from later recaps do not replace that selection. Failed recap jobs retain their inputs and errors, and retries are bounded rather than running indefinitely. `TrailMixRecapCancel` cancels the local request or asks the detached worker to cancel its active job; an already completed result remains available for explicit restore.
 
 Important claims link to finalized transcript passages. Place the cursor on a recap citation and run `:TrailMixFollowCitation` to open its evidence; `:TrailMixBack` returns to the note. The prompt separates facts from interpretations, checks questions against the transcript, and restricts personal commitments to clearly accepted work. Capture and transcription warnings remain visible. Valid citations prove that the passage exists, not that the assistant interpreted it correctly; review the result and its sources. Audio track names are not speaker identities.
+
+To read a saved recap without opening an editor, use the full meeting ID:
+
+```sh
+trailmix recap show "$id"
+trailmix recap show "$id" --json
+```
+
+Both show and apply use the [historical note path checks](#revisit-a-meeting) and the same file restrictions for the saved result. Show reads local content. It returns the saved Markdown without the original notes snapshot. A missing result is an error, never a request to generate one.
+
+For a separate, undoable buffer edit, run `trailmix recap apply "$id"`. It restores the latest saved result at the time of that command, replacing generated sections including edits inside them. It preserves rough notes, even in a hidden buffer. Review the result and save it yourself or undo once. Neither command launches an assistant.
+
+Apply needs one matching note loaded in a TrailMix tmux pane with the updated plugin. It won't launch an editor or resolve swap recovery. If the buffer or saved result changes during selection, inspect it before retrying. For an unconfirmed response, check the buffer first. Close conflicting copies yourself. TrailMix cannot detect arbitrary external editors.
 
 CLI generation saves the recap privately. With automatic naming enabled, an eligible closed note may also be renamed:
 
@@ -580,6 +607,9 @@ The Neovim companion drives the CLI, and scripts can do the same. Commands with 
 | `status`, `stop`, `record`, `quick` | Recording status |
 | `start`, `toggle`, `open` | Recording status, or the meeting association when nothing is recording |
 | `meetings list [--since 7d] --json`, `meetings show ID --json` | Saved metadata under `meetings` or `meeting`, with `partial` and `issues` |
+| `open --meeting ID` | Selected meeting association, even during another recording |
+| `recap show ID --json` | Saved content: `meeting_id`, `recap_id` and `markdown` |
+| `recap apply ID` | Local buffer edit: `meeting_id`, `recap_id` and `applied` |
 | `title --meeting ID TITLE` | Updated meeting association |
 | `transcript --json` | Finalized passages with transcription and capture health (plain text without `--json`) |
 | `retry` | Final transcription state; the helper's repair progress goes to stderr |
@@ -589,6 +619,8 @@ The Neovim companion drives the CLI, and scripts can do the same. Commands with 
 | `recap --meeting ID --enqueue`, `--cancel` | Queued, cancelled or existing recap job state |
 | `devices`, `auth status`, `config show` | Microphones, credential presence, or settings |
 | `doctor --json` | The check list, under `checks` |
+
+`meetings pick` prints a bare full ID on stdout, with the menu on stderr. Cancellation exits 1 without an ID. Plain `recap show ID` prints saved Markdown. Use `--json` for structured recap output.
 
 `status --tmux` and `version` print a plain line, and `auth`, `auth logout`, and plain `doctor` print text for people.
 

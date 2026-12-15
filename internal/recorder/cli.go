@@ -35,6 +35,10 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix record [--mic ID] [--output DIR] [--transcribe [--backend openai|deepgram]] [--max-duration 3h]  Low-level background capture
   trailmix toggle                       Start a meeting, or stop active capture
   trailmix open                         Open active or most recent meeting notes
+  trailmix open --meeting ID            Open one saved note without recording
+  trailmix meetings pick                Print full ID only; terminal menu on stderr, cancel exits 1
+  trailmix recap show ID [--json]       Print saved Markdown or JSON without generation
+  trailmix recap apply ID               Restore in a managed buffer without saving or generating
   trailmix new TITLE [schedule] [--agenda-stdin] [--request-id ID] [--json]  Prepare a local note
   trailmix meetings reschedule ID schedule [--json]  Replace local schedule only
     schedule: --date YYYY-MM-DD|today|tomorrow [--timezone Area/City [--time HH:MM [--duration 45m]]]
@@ -95,11 +99,21 @@ func Run(args []string) error {
 		if len(args) > 1 && args[1] == "reschedule" {
 			return prepareCommand(home, args[2:], true)
 		}
+		if len(args) == 2 && args[1] == "pick" {
+			return pickMeeting(home)
+		}
 		return meetingsCommand(home, args[1:])
 	}
 	p, err := config()
 	if err != nil {
 		return err
+	}
+	// Historical navigation never takes the recorder lifecycle lock.
+	if args[0] == "open" && len(args) == 3 && args[1] == "--meeting" {
+		return openHistorical(p, args[2])
+	}
+	if args[0] == "recap" && len(args) > 1 && (args[1] == "show" || args[1] == "apply") {
+		return savedRecapCommand(p, args[1:])
 	}
 	switch args[0] {
 	case "record", "toggle", "open", "stop", "title":

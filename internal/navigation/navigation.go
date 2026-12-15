@@ -32,6 +32,7 @@ type Target struct {
 }
 
 type Navigator struct {
+	historical       bool
 	tmux, nvim, home string
 	terminal         []string // Launch command with placeholders.
 	focusMode        string   // aerospace, macos, or none.
@@ -260,9 +261,17 @@ func (n *Navigator) Open(note Target) error {
 func (n *Navigator) editor(note Target) (string, error) {
 	// Rediscover by our pane tags every time. Numeric tmux IDs can be recycled
 	// after a server restart; titles and window names can change while editing.
-	text, err := run(n.tmux, "-N", "list-panes", "-a", "-F", "#{session_name}\t#{session_id}:#{window_id}\t#{pane_id}\t#{@trailmix_meeting}\t#{@trailmix_note}\t#{pane_dead}\t#{pane_current_command}\t#{@trailmix_editor}\t#{pane_pid}")
+	text, err := run(n.tmux, "-N", "list-panes", "-a", "-F", historicalPanes)
 	if err != nil && !strings.Contains(text, "no server running") && !strings.Contains(text, "No such file or directory") {
 		return "", err
+	}
+	if err != nil {
+		text = ""
+	}
+	if n.historical {
+		if _, err := inspectHistorical(n.home, note, text, filepath.Base(n.nvim)); err != nil {
+			return "", err
+		}
 	}
 	sessionExists := false
 	for _, line := range strings.Split(text, "\n") {
@@ -400,11 +409,14 @@ func (n *Navigator) showNote(note Target, socket, pid string) error {
   local buf = vim.fn.bufadd(_A[1])
   vim.fn.bufload(buf)
   local marker = "<!-- trailmix: meeting " .. _A[2] .. " -->"
-  local found = false
+  local found, count = false, 0
   for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
     if line == marker then found = true end
+    for _ in line:gmatch("<!%-%- trailmix: meeting ") do count = count + 1 end
   end
-  if not found then error("meeting buffer identity is missing or changed") end
+  if not found or (_A[4] == "true" and (count ~= 1 or vim.b[buf].trailmix_recap_swap_pending)) then
+    error("meeting buffer identity or recovery state changed")
+  end
   -- Never restore into the answers/transcript panel: its next update would
   -- replace the note. Prefer a window already showing it, then an editing one.
   local windows, target = vim.fn.win_findbuf(buf), nil
@@ -423,7 +435,7 @@ func (n *Navigator) showNote(note Target, socket, pid string) error {
   vim.cmd("hide buffer " .. buf)
   return "ok"
 end)()`
-	expression := "luaeval(" + quote(code) + ", [" + quote(note.Path) + ", " + quote(note.ID) + ", " + quote(editorPID) + "])"
+	expression := "luaeval(" + quote(code) + ", [" + quote(note.Path) + ", " + quote(note.ID) + ", " + quote(editorPID) + ", " + quote(strconv.FormatBool(n.historical)) + "])"
 	result, err := run(n.nvim, "--server", socket, "--remote-expr", expression)
 	if err != nil {
 		return fmt.Errorf("show meeting note: %w", err)

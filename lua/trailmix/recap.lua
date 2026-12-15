@@ -424,6 +424,42 @@ local function insert(token, value, explicit)
   return true
 end
 
+-- CLI restore is not confirmation of swap recovery. Never switch buffers,
+-- clear a recovery flag or fetch a different result when a guard fails.
+local function pinned_file(path, digest)
+  local stat = uv.fs_lstat(path)
+  if not stat or stat.type ~= "file" or stat.size > 32 * 1024 * 1024 then return end
+  local file = io.open(path, "rb")
+  if not file then return end
+  local data = file:read("*a")
+  file:close()
+  if data and vim.fn.sha256(data) == digest then return data end
+end
+
+function M.restore_saved(pin)
+  local buffer, id = pin.buffer, pin.id
+  if epoch == 0 or title_exiting or vim.fn.getpid() ~= pin.pid or not vim.api.nvim_buf_is_loaded(buffer)
+    or requests[id] or not pinned_file(pin.path, pin.note_digest) then return "refused" end
+  local data = pinned_file(pin.latest, pin.digest)
+  if not data then return "refused" end
+  local ok, saved = pcall(vim.json.decode, data)
+  if not ok or type(saved) ~= "table" then return "refused" end
+  saved.schema_version, saved.note_path = 1, pin.path
+  local value = decode({ code = 0, stdout = vim.json.encode(saved) }, id)
+  local token = token_for(buffer, id)
+  local seconds, micros = uv.gettimeofday()
+  local undo = vim.bo[buffer].undolevels
+  if undo == -123456 then undo = vim.go.undolevels end
+  if not value or not associated(token, pin.path) or undo < 1
+    or seconds * 1000 + micros / 1000 > pin.expires
+    or swap_buffers[buffer] or swap_paths[token.path] or vim.b[buffer].trailmix_recap_swap_pending
+    or vim.api.nvim_buf_get_changedtick(buffer) ~= pin.tick then return "refused" end
+  if not insert(token, value, true) then return "refused" end
+  if discoveries[buffer] then discoveries[buffer].invalid = true end
+  discoveries[buffer], pending[buffer], canceled[buffer] = nil, nil, nil
+  return "applied"
+end
+
 local function kill(token)
   token.invalid, token.checking = true, false
   if token.process then pcall(token.process.kill, token.process, 15) end
