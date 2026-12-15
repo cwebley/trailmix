@@ -37,6 +37,35 @@ $(CAPTURE): native/Capture.swift native/Info.plist
 	codesign --force --sign - $(CAPTURE_APP)
 	echo '$(HELPER_CONFIG)' > .build/helper-config
 
+# Optional source build only. Link the existing Go observer into AppKit.
+MENU_APP = bin/TrailMixMenu.app
+.PHONY: menu test-menu
+menu: bin/trailmix
+	rm -rf $(MENU_APP)
+	mkdir -p $(MENU_APP)/Contents/MacOS .build/swift-cache
+	set -e; plist=$(MENU_APP)/Contents/Info.plist; \
+		plutil -create xml1 $$plist; \
+		plutil -insert CFBundleExecutable -string trailmix-menu $$plist; \
+		plutil -insert CFBundleIdentifier -string com.trailmix.menu $$plist; \
+		plutil -insert CFBundleName -string 'TrailMix Menu' $$plist; \
+		plutil -insert CFBundlePackageType -string APPL $$plist; \
+		plutil -insert CFBundleVersion -string 1 $$plist; \
+		plutil -insert LSMinimumSystemVersion -string 15.0 $$plist; \
+		plutil -insert LSUIElement -bool YES $$plist
+	set -e; for arch in $(ARCHS); do \
+		goarch=$$arch; if [ $$arch = x86_64 ]; then goarch=amd64; fi; \
+		GOOS=darwin GOARCH=$$goarch CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=15.0 go build -trimpath -buildmode=c-archive -o .build/trailmix-menu-$$arch.a ./cmd/menu; \
+		xcrun swiftc -swift-version 6 -O -parse-as-library -target $$arch-apple-macosx15.0 -module-cache-path .build/swift-cache -import-objc-header .build/trailmix-menu-$$arch.h native/MenuModel.swift native/Menu.swift .build/trailmix-menu-$$arch.a -framework Security -o .build/trailmix-menu-$$arch; \
+	done
+	lipo -create $(ARCHS:%=.build/trailmix-menu-%) -output $(MENU_APP)/Contents/MacOS/trailmix-menu
+	codesign --force --sign - $(MENU_APP)
+
+test-menu:
+	mkdir -p .build/swift-cache
+	xcrun swiftc -swift-version 6 -parse-as-library -module-cache-path .build/swift-cache native/MenuModel.swift tests/MenuModelChecks.swift -o .build/trailmix-menu-checks
+	.build/trailmix-menu-checks
+	go test -race ./internal/recorder -run 'Test(Menu|Tmux|Observer|Brief)'
+
 # Installs a self-contained copy, so the checkout can move or be rebuilt.
 # Paths are quoted so a prefix with spaces cannot split into other targets.
 install: build
@@ -61,7 +90,7 @@ dist: clean
 clean:
 	rm -rf bin dist .build/trailmix-*
 
-test: build
+test: build test-menu
 	go test -race ./...
 	$(CAPTURE) self-test
 	$(MAKE) test-neovim

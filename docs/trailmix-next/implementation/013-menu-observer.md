@@ -15,3 +15,9 @@ Consume 011 and 012. Build a single optional native observer with a clickable me
 Build the native target without launching it. Drive menu actions with injected snapshots, fake CLI and blocked list or navigation. Verify keyboard accessibility in the model, redaction, stale click rejection after replacement, duplicate launch, observer crash and reconnection mid-recording. Check that the writer survives and the tmux indicator still works. Reserve actual menu placement, accessibility and permission attribution for approved trials.
 
 Disable the menu without stopping capture or disabling CLI access. Keep the observer model usable without a menu for 014.
+
+## Local closeout
+
+`make menu` builds a separate macOS 15 AppKit accessory beside the CLI. It links the Go observer and health display, pins Stop to the selection at menu expansion and loads association metadata independently. Only explicit Open notes invokes the sibling CLI. A per-home `menu.lock` holds no meeting state. Quit or omit the app to roll back. No install, release archive, CLI or tmux changes.
+
+The universal build, architecture and signature checks, `make test-menu`, `go test -race ./...`, `go vet ./...`, `go mod verify` and `git diff --check` passed. Tests used synthetic data, fake navigation and a socket peer, including abrupt observer exit, fresh reconnect and Stop during blocked history and navigation. No app launch, desktop, provider, capture or permission trial. Menu placement, relaunch after exiting while hidden, sleep notifications, keyboard and accessibility behavior on a live desktop still need separate approval. Next gate: 014, keyboard selection and launcher activation.

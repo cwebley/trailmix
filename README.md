@@ -215,6 +215,16 @@ trailmix title --meeting MEETING_ID --pending
 
 Opening a historical note does not select a new name. Explicit recap generation or enqueueing may select one if the note is still eligible.
 
+### Optional macOS menu bar observer
+
+From source on macOS 15+, `make menu` builds `bin/TrailMixMenu.app` and the adjacent CLI. It doesn't launch or install either. Use `make menu ARCHS="arm64 x86_64"` for a universal build. The ad-hoc signed menu isn't part of `make install` or the release archive.
+
+To run it, start `bin/TrailMixMenu.app/Contents/MacOS/trailmix-menu` from the same shell environment you use for TrailMix. Keep the CLI beside the app for navigation. The existing TrailMix home must belong to you, with no group or other write access. Use an absolute, clean `TRAILMIX_HOME` if overriding the default. One observer holds `menu.lock` in that home. Don't remove the lock file while it's running.
+
+The label shows state, confirmed capture time and warnings. Click to see both audio tracks, transcription and the last failure this observer saw. The expanded menu can show titles for up to three recent and three upcoming meetings. Open notes asks the CLI to check and open that exact ID. History can be partial or unavailable. Use the arrow keys and Return in the menu.
+
+Stop recording targets the writer shown when you opened the menu, even without notes. If the selection expires or changes, reopen the menu and check again. Acceptance doesn't confirm a save. Configured transcription, export and paid recap work can still run. Check `trailmix status` for the outcome. Hide for one minute or quit without affecting recording, CLI control or the tmux indicator. Starting the menu again requests fresh status.
+
 ### Recording indicator in tmux
 
 While capture is active or has failed, the recorder sets the tmux user option `@trailmix_rec` on the server it was launched from (the default server from an external hotkey) and redraws attached clients. Add this to your status line:
