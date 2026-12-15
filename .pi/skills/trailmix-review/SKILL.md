@@ -21,7 +21,11 @@ The implementing agent tracks three counters for the entire task. The helper run
 - **Three completed rounds maximum.** Count a validated reviewer verdict for the submitted snapshot, including a reviewer-issued `BLOCKED`. A helper failure without a validated review consumes a call but not a completed round.
 - **Two infrastructure retries maximum.** A replacement call after a failed attempt counts as both a call and a retry. A normal follow-up after `NEEDS_WORK` counts as a call, not a retry. Consuming the last retry does not prevent a normal follow-up within the other limits.
 
-Before each send check all applicable limits. Retry automatically only after a confirmed terminal infrastructure failure with a known, corrected cause, such as an exited worker with a fixed response parser. Recheck scope, run checks and preview again first. Never automatically retry a timeout, disconnect or any uncertain completion. Stop, reconcile the prior request and ask the user before any further call. Do not retry around a missing permission, model mismatch, stale snapshot, quota, authentication or safety failure.
+Before each send check all applicable limits and authorization. Never automatically retry a timeout, disconnect or any uncertain completion. Stop, reconcile the prior request and ask the user before any further call. Do not retry around a known permission, model, snapshot, quota, authentication or safety failure.
+
+If the helper returns `BLOCKED` with the exact `reason` `review worker: Claude exited 1`, the Claude process has exited without a validated verdict. Subject to the safeguards above, automatically retry once per task without asking, even if the cause is unknown. Recheck scope, rerun local checks and preview the identical request. Require the same digest before sending in a fresh Rex tab. Count the call and infrastructure retry before sending. Carry this one-time exception across handoffs. If the same error recurs, stop and report it.
+
+For other infrastructure failures, retry automatically only after confirming the attempt ended and correcting a known cause, such as fixing a response parser. Recheck scope, run checks and preview again first.
 
 Example: failure, successful retry with findings, follow-up with findings, follow-up approval uses four calls, three completed rounds and one retry. If the third completed round still needs work, address verified findings locally and escalate without a fourth round, even if calls remain.
 
