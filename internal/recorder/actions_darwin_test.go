@@ -273,17 +273,31 @@ func TestPanelCLIConflict(t *testing.T) {
 	if out, err := run("record"); err != nil {
 		t.Fatal(out, err)
 	}
+	// The CLI handoff precedes the helper's started event. Even the live
+	// recording state precedes saveStatus writing session.json and then
+	// last.json. Wait for both writes before hashing the fixture tree.
+	active := awaitStatus(t, p, func(live status) bool {
+		if live.State != "recording" {
+			return false
+		}
+		data, err := os.ReadFile(p.home + "/last.json")
+		var saved status
+		return err == nil && json.Unmarshal(data, &saved) == nil && saved.State == "recording" && saved.MeetingID == live.MeetingID
+	})
 	before := exchangeControl(p.socket, nil, time.Second).writerIdentity
-	if !before.valid() {
-		t.Fatal(before)
+	if !before.valid() || before.MeetingID != active.MeetingID {
+		t.Fatal("could not verify the original writer", before)
 	}
 	tree := catalogTree(t, p.home)
 	reject("openai", rev, "recording_conflict")
 	if out, err := run("_panel-start", "openai", "", "quick"); err == nil || !strings.Contains(out, "recording_conflict") {
 		t.Fatal(out, err)
 	}
-	if after := exchangeControl(p.socket, nil, time.Second).writerIdentity; after != before || tree != catalogTree(t, p.home) {
-		t.Fatal("changed note-free writer or created files")
+	if after := exchangeControl(p.socket, nil, time.Second).writerIdentity; after != before {
+		t.Fatal("changed or unavailable note-free writer", after)
+	}
+	if tree != catalogTree(t, p.home) {
+		t.Fatal("conflicting start changed the fixture tree")
 	}
 	if out, err := run("stop"); err != nil {
 		t.Fatal(out, err)
