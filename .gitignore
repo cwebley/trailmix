@@ -6,3 +6,9 @@
 /.env.*
 /env
 /dist/
+
+# Local development workspace and machine-specific instructions
+/.trailmix-dev/
+/.pi/
+/AGENTS.md
+*.local.md

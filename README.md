@@ -819,8 +819,6 @@ In a source checkout, see [developer fixture replay](docs/features/transcription
 
 ## Implementation
 
-For TrailMix Next development, start with the [session handoff](docs/trailmix-next/HANDOFF.md). The [architecture decision records](docs/adr/README.md) cover separate proposals and their decision criteria. Use the sections above for shipped behavior.
-
 - `cmd/trailmix/`: Go command entry point.
 - `internal/recorder/`: CLI lifecycle, tmux recording indicator, unique meeting notes and associations, detached recorder, Unix-socket control, and native process supervision.
 - `internal/meeting/`: recorder-owned identity, legacy ID preservation, and atomic JSON persistence.
