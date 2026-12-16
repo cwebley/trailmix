@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -16,6 +17,7 @@ import (
 )
 
 type Settings struct {
+	Workspace     *Workspace    `json:"workspace,omitempty"`
 	NotesRoot     string        `json:"notes_root"`
 	Template      string        `json:"template,omitempty"`
 	Microphone    string        `json:"microphone,omitempty"`
@@ -165,17 +167,27 @@ func Read() (Settings, error) {
 	s := Settings{NotesRoot: filepath.Join(home, "Documents", "TrailMix"), Assistant: Assistant{
 		Command: []string{"opencode", "run", "--format", "json", "--agent", "trailmix-ask"},
 		Format:  "opencode-json", TimeoutSeconds: 180,
-	}, Terminal: Terminal{Command: DefaultTerminalCommand, Focus: "auto"}, Recap: Recap{Enabled: true, AutoName: true},
+	}, Terminal: Terminal{Command: slices.Clone(DefaultTerminalCommand), Focus: "auto"}, Recap: Recap{Enabled: true, AutoName: true},
 		Transcription: Transcription{Backend: BackendOpenAI}}
 	data, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return s, err
 	}
-	if err == nil {
+	if errors.Is(err, os.ErrNotExist) {
+		if err := checkMissing(path); err != nil {
+			return Settings{}, err
+		}
+	} else {
+		if !validSettingsJSON(data) {
+			return Settings{}, fmt.Errorf("invalid settings in %s: expected one object without duplicate keys or null values", path)
+		}
 		decoder := json.NewDecoder(strings.NewReader(string(data)))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&s); err != nil {
-			return s, fmt.Errorf("invalid settings in %s: %w", path, err)
+			return Settings{}, fmt.Errorf("invalid settings in %s: %w", path, err)
+		}
+		if w := s.Workspace; w != nil && (w.Version != 1 || w.Backend != "tmux") {
+			return Settings{}, errors.New("workspace requires version 1 and backend tmux")
 		}
 	}
 	if !filepath.IsAbs(s.NotesRoot) || (s.Template != "" && !filepath.IsAbs(s.Template)) {

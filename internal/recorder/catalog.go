@@ -47,7 +47,7 @@ type catalogReport struct {
 }
 
 // Empty directory alone never proves intent.
-func projectAssociation(n meetingNote, prepared bool) catalogItem {
+func projectAssociation(n meetingRef, prepared bool) catalogItem {
 	item := catalogItem{ID: n.ID, Date: n.Date, Note: "unknown", Recording: "unknown", Recap: "unknown", Capture: catalogState{State: "unknown"}, Transcription: catalogState{State: "unknown"}}
 	item.Title = strings.TrimSpace(strings.Map(func(r rune) rune {
 		if !unicode.IsPrint(r) {
@@ -73,12 +73,20 @@ func validAssociation(n meetingNote) bool {
 		(n.Directory == "" || safeAbsolute(n.Directory))
 }
 
+// meetingRef describes saved metadata, not an editor or a live binding.
+// Only ID identifies the meeting. Paths and titles can change.
+type meetingRef struct {
+	ID, Path, Date, Title, Directory string
+	StartedAt                        time.Time
+}
+
 type association struct {
-	prep       *preparation
-	note       meetingNote
-	digest     [sha256.Size]byte
-	prepDigest [sha256.Size]byte // Second file of a merged recording association.
-	problem    string
+	prep            *preparation
+	note            meetingRef
+	session, window string // Legacy format fields for historical navigation.
+	digest          [sha256.Size]byte
+	prepDigest      [sha256.Size]byte // Second file of a merged recording association.
+	problem         string
 }
 
 // Index payload claims as well as filenames. Even show must not select a
@@ -142,7 +150,11 @@ func associations(home string) (map[string]association, map[string]bool, int, er
 			if _, exists := records[id]; exists {
 				conflicts[id] = true
 			}
-			records[id] = association{prep: prep, note: n, digest: sha256.Sum256(data), problem: problem}
+			records[id] = association{
+				prep: prep, digest: sha256.Sum256(data), problem: problem,
+				note:    meetingRef{ID: n.ID, Path: n.Path, Date: n.Date, Title: n.Title, Directory: n.Directory, StartedAt: n.StartedAt},
+				session: n.Session, window: n.Window,
+			}
 		}
 	}
 	return records, conflicts, badNames, nil

@@ -149,7 +149,7 @@ func reportUsage(q catalogQuery) (usageReport, error) {
 	return r, nil
 }
 
-func readUsageSnapshot(n meetingNote) (transcription.UsageSnapshot, string) {
+func readUsageSnapshot(n meetingRef) (transcription.UsageSnapshot, string) {
 	var empty transcription.UsageSnapshot
 	dir, p := openCatalogDir(n.Directory)
 	if p != "" {

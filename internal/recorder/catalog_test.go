@@ -25,7 +25,7 @@ func TestCatalogProjection(t *testing.T) {
 		prepared           bool
 		recording, capture string
 	}{{true, "not_recorded", "not_applicable"}, {false, "unknown", "unknown"}} {
-		n := meetingNote{Title: "Demo\n\x1b[31m\u202e"}
+		n := meetingRef{Title: "Demo\n\x1b[31m\u202e"}
 		i := projectAssociation(n, tt.prepared)
 		if i.Recording != tt.recording || i.Capture.State != tt.capture || i.Title != "Demo  [31m" {
 			t.Fatal(i)

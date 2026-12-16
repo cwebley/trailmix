@@ -90,7 +90,9 @@ func historicalNote(home, id string) (meetingNote, string, error) {
 	if a.problem != "" {
 		return n, "", errors.New(a.problem)
 	}
-	n = a.note
+	ref := a.note
+	n.Target = navigation.Target{ID: ref.ID, Path: ref.Path, Date: ref.Date, Session: a.session, Window: a.window}
+	n.Title, n.Directory, n.StartedAt = ref.Title, ref.Directory, ref.StartedAt
 	// Nonlocal JSON offsets can decode to distinct Location pointers.
 	n.StartedAt = n.StartedAt.UTC()
 	if a.prep != nil && n.Directory == "" {
