@@ -254,7 +254,7 @@ func (op rexOpen) locked(ctx context.Context, p paths, b rexBinding, explicitOpe
 			now, readErr := s.read()
 			return inspectErr == nil && e.matches(r) && readErr == nil && now == r && current()
 		}
-		requested, err = op.selection.request(ctx, explicitOpen, op.instance, r.Owner, verify)
+		requested, err = op.selection.request(ctx, explicitOpen || p.tab == tabOpen, op.instance, r.Owner, verify)
 		if requested {
 			if !current() || !verify() {
 				err = errors.Join(stateChanged, err)

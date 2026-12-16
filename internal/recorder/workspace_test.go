@@ -330,6 +330,15 @@ func TestMeetingWorkspaceIntegration(t *testing.T) {
 	if oldPane == "" {
 		t.Fatal("missing second meeting pane")
 	}
+	// Open the new preparation, not the latest recorded meeting.
+	preparedCmd := exec.Command(cli, "new", "Plan", "--request-id", catalogID, "--open", "--json")
+	preparedCmd.Dir = p.home
+	preparedJSON, err := preparedCmd.Output()
+	var saved struct{ ID, Path string }
+	if err != nil || json.Unmarshal(preparedJSON, &saved) != nil || saved.ID != catalogID || strings.Count(panes(), " "+catalogID+" ") != 1 || !strings.Contains(panes(), saved.Path) {
+		t.Fatalf("prepared Open: %s %v %s", preparedJSON, err, panes())
+	}
+	require("open")
 	// A restarted server may recycle pane/window IDs. An unrelated target with
 	// those IDs must not be adopted as the meeting's editor.
 	if err := exec.Command(tmux, "-S", socket, "kill-server").Run(); err != nil {

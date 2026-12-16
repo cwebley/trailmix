@@ -28,7 +28,11 @@ type workspacePlan struct {
 
 func planWorkspace(p paths) (workspacePlan, error) {
 	cfg, err := settings.Read()
-	return workspacePlan{cfg: cfg, rexPreferred: cfg.WorkspaceBackend() == "rex" || p.workspaceAdapter != nil && p.workspaceAdapter.preferred}, err
+	plan := workspacePlan{cfg: cfg, rexPreferred: cfg.WorkspaceBackend() == "rex" || p.workspaceAdapter != nil && p.workspaceAdapter.preferred}
+	if err == nil && p.tab != tabDefault && !plan.rexPreferred {
+		err = errors.New("start with --open or --no-open requires Rex")
+	}
+	return plan, err
 }
 
 func binding(home string, n meetingNote) rexBinding {
@@ -243,6 +247,9 @@ func (plan workspacePlan) navigate(p paths, n meetingNote, explicit, historical 
 				return stateChanged
 			}
 			if reuse != nil {
+				if p.tab != tabDefault {
+					return errors.New("existing tmux editor owns the note; Rex navigation skipped")
+				}
 				if explicit {
 					err = reuse()
 				}
@@ -280,11 +287,17 @@ func (plan workspacePlan) navigate(p paths, n meetingNote, explicit, historical 
 		}
 		b.Endpoint = adapter.endpoint
 		op := adapter.rexOpen
+		if p.tab == tabPreserve {
+			op.selection = nil
+		}
 		op.writer = func() bool { return rexWriter(p, live) }
 		var notice string
 		var sent *rexOwner
 		op.ready = func(r rexRecord, requested bool) {
 			action := "tab selection unavailable"
+			if p.tab == tabPreserve {
+				action = "tab selection skipped"
+			}
 			if requested {
 				sent = &r.Owner
 				action = "tab selection requested, visibility unconfirmed"

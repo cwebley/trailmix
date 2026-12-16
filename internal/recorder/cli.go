@@ -36,7 +36,7 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix doctor [--json]              Check the installation, permissions, and settings
   trailmix quick                        Record an untitled meeting without opening an editor
                                         Hosted transcription and automatic recap may incur charges
-  trailmix start [--meeting ID] [--backend openai|deepgram]  Record a new or prepared meeting
+  trailmix start [--meeting ID] [--backend openai|deepgram] [--open|--no-open]  Record a new or prepared meeting
                                         Hosted transcription and automatic recap may incur charges
   trailmix record [--mic ID] [--output DIR] [--transcribe [--backend openai|deepgram]] [--max-duration 3h]  Low-level background capture
   trailmix toggle                       Start a meeting, or stop active capture
@@ -48,6 +48,8 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix recap show ID [--json]       Print saved Markdown or JSON without generation
   trailmix recap apply ID               Restore in a managed buffer without saving or generating
   trailmix new TITLE [schedule] [--agenda-stdin] [--request-id ID] [--json]  Prepare a local note
+  trailmix new TITLE [schedule] [--agenda-stdin] [--request-id ID] --open [--json]  Prepare then Open once
+                                        A saved result survives Open failure. Replay skips Open.
   trailmix meetings reschedule ID schedule [--json]  Replace local schedule only
     schedule: --date YYYY-MM-DD|today|tomorrow [--timezone Area/City [--time HH:MM [--duration 45m]]]
   trailmix meetings upcoming [--json]  List upcoming prepared meetings
@@ -61,6 +63,8 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
     workspace.backend tmux|rex          Default tmux. Rex needs a running local 1.0.1 server and Neovim.
     workspace.rex_socket PATH           Absolute override; use '' for the standard socket.
                                         Rex Record may create a background tab. Select it manually.
+                                        Rex-only start flags request or suppress tab selection, not editor creation.
+                                        Selection is disabled. Select the tab manually.
                                         Open restores the note and prints tab directions.
   trailmix status                       Show active or last recording as JSON
   trailmix status --tmux                Short recording label for a tmux status line
@@ -188,6 +192,15 @@ func RunVersion(args []string, version string) error {
 		return quick(p, startConsent{})
 	case "start":
 		flags := flag.NewFlagSet("start", flag.ContinueOnError)
+		for name, intent := range map[string]tabIntent{"open": tabOpen, "no-open": tabPreserve} {
+			flags.BoolFunc(name, "Rex tab selection", func(value string) error {
+				if value != "true" || p.tab != tabDefault {
+					return errors.New("choose --open or --no-open once")
+				}
+				p.tab = intent
+				return nil
+			})
+		}
 		flags.Func("meeting", "full prepared meeting ID", func(id string) error {
 			if p.meetingID != "" || !validPreparedID(id) {
 				return errors.New("invalid_id")
@@ -200,7 +213,13 @@ func RunVersion(args []string, version string) error {
 			return err
 		}
 		if flags.NArg() != 0 {
-			return errors.New("usage: trailmix start [--meeting ID] [--backend openai|deepgram]")
+			return errors.New("usage: trailmix start [--meeting ID] [--backend openai|deepgram] [--open|--no-open]")
+		}
+		if p.tab != tabDefault {
+			// Check before beginStart can create recorder state. Preflight checks again.
+			if _, err := planWorkspace(p); err != nil {
+				return err
+			}
 		}
 		if p.meetingID != "" {
 			return startPrepared(p, startConsent{})

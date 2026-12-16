@@ -124,6 +124,14 @@ func openHistorical(p paths, id string) error {
 	if err != nil {
 		return err
 	}
+	if err := navigateSaved(p, note); err != nil {
+		return err
+	}
+	return cliout.JSON(note, false)
+}
+
+func navigateSaved(p paths, note meetingNote) error {
+	id := note.ID
 	plan, err := planWorkspace(p)
 	if err != nil {
 		return err
@@ -140,7 +148,7 @@ func openHistorical(p paths, id string) error {
 		}
 		return fmt.Errorf("navigation_failed: %w; note: %s; retry with trailmix open --meeting %s", err, note.Path, id)
 	}
-	return cliout.JSON(note, false)
+	return nil
 }
 
 func historicalLock(p paths, id string) (*os.File, error) {

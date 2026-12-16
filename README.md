@@ -130,6 +130,23 @@ If navigation fails, check `trailmix status` first. Don't repeat Start. If the l
 
 Open creates an editor or restores the note in its verified editor. Select the meeting tab manually in Rex. TrailMix cannot verify which connected app belongs to this Mac and user. Neither Record nor Open requests tab selection or activates Rex. After verifying the Rex editor, the CLI prints the note path, daily session label and full session and window IDs on stderr. The label alone doesn't identify the session. The menu and picker show a shorter direction on Open. If the server is unavailable, start the original local server yourself before using Open.
 
+#### Rex start controls
+
+With Rex configured and the recorder idle, choose at most one flag:
+
+```sh
+trailmix start --open
+trailmix start --meeting aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --no-open
+```
+
+Either flag works with or without a prepared ID. Both start recording and can incur hosted transcription and assistant charges. Get consent first. Both prepare or reuse the editor without switching a dirty buffer. `--open` requests tab selection even with Rex in front, but client verification is unavailable, so select manually. `--no-open` skips client discovery and selection. Neither flag activates tmux. Both fail before recording if tmux is configured. If a tmux editor still owns the note under Rex, navigation fails without replacing it.
+
+Exit 0 prints the usual recording status JSON on stdout. Rex directions on stderr say `tab selection unavailable` or `tab selection skipped`. A navigation failure exits 1 after status output. For example, `capture remains recording; navigation failed` means recording continues. For `Rex launch unconfirmed` or a selection that may arrive late, check the original server and tab manually. Don't repeat the request. For other navigation failures, use `trailmix open --meeting ID` after resolving the cause. Never repeat start to repair navigation.
+
+Uncertain startup exits 1 and can leave stdout empty. For example, if stderr says `capture startup uncertain` or reports a reserved meeting, run `trailmix status`. Check the live ID and state before Open or Stop.
+
+#### Rex server and ownership
+
 The default socket is `$XDG_RUNTIME_DIR/rex/server.sock` when that variable is nonempty, otherwise `~/Library/Application Support/rex/server.sock`. Use the same environment in launchers. For a different local server, set one absolute path. The socket must be yours, mode 0600, in a private directory you own, mode 0700. There's no fallback.
 
 ```sh
@@ -160,7 +177,17 @@ trailmix meetings upcoming --json
 trailmix meetings reschedule aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --date 2026-10-14 --json
 ```
 
-`new` and `meetings reschedule` write local files. Neither command launches an editor, starts recording, contacts a provider or changes a calendar. Use the returned Markdown path to edit the note. Plain `start`, `toggle` and `open` never choose an unrecorded prepared meeting. Use `start --meeting ID` to record it.
+Plain `new` and `meetings reschedule` write local files without opening an editor. Neither command starts recording, contacts a provider or changes a calendar. Use the returned Markdown path to edit the note. Plain `start`, `toggle` and `open` never choose an unrecorded prepared meeting. Use `start --meeting ID` to record it.
+
+To prepare and open the same note in one command, use either tmux or Rex:
+
+```sh
+trailmix new "Architecture review" --date tomorrow --open --json
+```
+
+This commits the note first, then runs Open for the returned ID. It doesn't record. Exit 0 prints the usual preparation result, for example `{"schema_version":1,"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","path":"/notes/2027-01-02/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.md","schedule":{"date":"2027-01-02"}}`. Without `--json`, stdout shows the ID, schedule and path. Stderr includes the request ID and requested schedule. With Rex, follow the manual tab directions.
+
+If Open fails after preparation, exit 1 still leaves that result on stdout. For example, stderr can say `prepared ID; navigation_failed: meeting navigation busy`. Keep the note and use `trailmix open --meeting ID` when the workspace is available. If a launch or selection might arrive late, check the original server manually instead of retrying. Never repeat creation to fix navigation. A matching request replay or interrupted preparation recovery returns the saved result with exit 0 and `no automatic Open` on stderr. It won't open a second editor or undo a reschedule.
 
 Without a date, the note goes in today's folder and stays unscheduled. Otherwise TrailMix uses the initial scheduled date for the folder and template. A custom template keeps its heading. Without one, the title becomes the heading. A missing time expands to empty text. Use a regular local template and notes directory without symlinks. Optional UTF-8 agenda input, up to 1 MiB, goes in the note, not the catalog.
 

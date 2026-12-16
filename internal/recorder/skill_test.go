@@ -23,7 +23,7 @@ import (
 // so a changed command, missing variant or unreviewed effect fails CI.
 func TestSkillContract(t *testing.T) {
 	expanded := map[string][]string{
-		"start [--meeting ID] [--backend openai|deepgram]":                                                {"start [--backend openai|deepgram]", "start --meeting ID [--backend openai|deepgram]"},
+		"start [--meeting ID] [--backend openai|deepgram] [--open|--no-open]":                             {"start [--backend openai|deepgram] [--open|--no-open]", "start --meeting ID [--backend openai|deepgram] [--open|--no-open]"},
 		"record [--mic ID] [--output DIR] [--transcribe [--backend openai|deepgram]] [--max-duration 3h]": {"record [--mic ID] [--output DIR] [--max-duration 3h]", "record [--mic ID] [--output DIR] [--max-duration 3h] --transcribe [--backend openai|deepgram]"},
 		"toggle":                                            {"toggle", "toggle"},
 		"config [show | set KEY VALUE]":                     {"config [show]", "config set KEY VALUE"},
@@ -51,7 +51,7 @@ func TestSkillContract(t *testing.T) {
 		"metadata_read content_read local_mutation":    "status recap.status recap.cancel",
 		"content_read":                                 "transcript transcript.output recap.show",
 		"content_read local_mutation":                  "new title title.pending transcript.current transcript.export answers recap.latest recap.recover",
-		"content_read local_mutation local_navigation": "open open.meeting recap.apply",
+		"content_read local_mutation local_navigation": "new.open open open.meeting recap.apply",
 		"recording_control local_mutation":             "record",
 		paid:                                           "retry ask.question ask.stdin recap.generate recap.stdin recap.auto recap.enqueue",
 		paid + " recording_control":                    "quick record.transcribe stop stop.targeted toggle.stop",
@@ -220,6 +220,9 @@ func TestSkillExamples(t *testing.T) {
 		if !strings.Contains(run(key, true), catalogID) {
 			t.Fatal(key)
 		}
+	}
+	if !strings.Contains(run("new.open", false), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") {
+		t.Fatal("lost committed preparation on failed Open")
 	}
 	// Start with fresh fake-helper markers after the diagnostics above.
 	p, _ = startFixture(t)

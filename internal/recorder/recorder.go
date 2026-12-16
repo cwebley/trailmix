@@ -62,7 +62,16 @@ type status struct {
 	Capture                  *captureHealth        `json:"capture,omitempty"`
 }
 
+type tabIntent uint8
+
+const (
+	tabDefault tabIntent = iota
+	tabOpen
+	tabPreserve
+)
+
 type paths struct {
+	tab                    tabIntent
 	workspaceAdapter       *rexAdapter // nil until native Rex is qualified
 	handoff                net.Conn
 	home, socket, helper   string

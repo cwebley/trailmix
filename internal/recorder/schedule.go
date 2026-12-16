@@ -201,7 +201,7 @@ func prepareCommand(home string, args []string, move bool) error {
 			return invalid
 		}
 		switch flag {
-		case "--json", "--agenda-stdin":
+		case "--json", "--agenda-stdin", "--open":
 			opts[flag] = "yes"
 		case "--date", "--time", "--timezone", "--duration", "--request-id":
 			if len(args) == 0 || args[0] == "" || strings.HasPrefix(args[0], "--") {
@@ -215,7 +215,7 @@ func prepareCommand(home string, args []string, move bool) error {
 	}
 	id := opts["--request-id"]
 	if move {
-		if id != "" || opts["--agenda-stdin"] != "" || opts["--date"] == "" {
+		if opts["--open"] != "" || id != "" || opts["--agenda-stdin"] != "" || opts["--date"] == "" {
 			return invalid
 		}
 		id = target
@@ -252,17 +252,33 @@ func prepareCommand(home string, args []string, move bool) error {
 	if _, err := fmt.Fprintf(os.Stderr, "request_id=%s requested_schedule=%s\n", id, s); err != nil {
 		return err
 	}
-	record, err := req.apply(home)
+	var fresh bool
+	record, err := req.applyTracking(home, &fresh)
 	if err != nil {
 		return err
 	}
 	if opts["--json"] != "" {
-		return cliout.JSON(struct {
+		err = cliout.JSON(struct {
 			ID       string   `json:"id"`
 			Path     string   `json:"path"`
 			Schedule schedule `json:"schedule"`
 		}{id, record.Path, record.Schedule}, false)
+	} else {
+		_, err = fmt.Printf("%s  %s  %s\n", id, record.Schedule, record.Path)
 	}
-	fmt.Printf("%s  %s  %s\n", id, record.Schedule, record.Path)
+	if err != nil || opts["--open"] == "" {
+		return err
+	}
+	if !fresh {
+		_, err = fmt.Fprintf(os.Stderr, "saved request; no automatic Open. To open explicitly: trailmix open --meeting %s\n", id)
+		return err
+	}
+	note, _, err := exactSavedNote(home, id, false)
+	if err != nil || note.Path != record.Path {
+		return fmt.Errorf("prepared %s; association changed; check trailmix meetings show %s", id, id)
+	}
+	if err := navigateSaved(paths{home: home}, note); err != nil {
+		return fmt.Errorf("prepared %s; %w", id, err)
+	}
 	return nil
 }

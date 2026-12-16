@@ -93,9 +93,11 @@ func installedSkill(version string) skillManifest {
 		statusJSON   = "JSON recording status"
 		meetingJSON  = "JSON meeting association"
 		noProvider   = "No provider call."
+		backend      = " [--backend openai|deepgram]"
+		startFlags   = backend + " [--open|--no-open]"
+		tabEffects   = " Rex only, idle recorder, e.g. trailmix start --no-open: --open requests verified tab selection, --no-open skips client discovery. Both still prepare the editor without switching buffers. Selection is disabled. Select manually."
 		startEffects = "Creates a note and starts hosted transcription. Finalization may export text, invoke the configured assistant for automatic recap and rename files."
 		stopEffects  = "Finalizes local tracks. Configured transcription can finish and a meeting may export text, generate a paid automatic recap and rename files after stop."
-		backend      = " [--backend openai|deepgram]"
 	)
 	add("help", "help", "help", meta, "installed CLI", "text", "Also accepts -h, --help or no arguments.", check)
 	add("version", "version", "version", meta, "installed CLI", "text build label", "Also accepts --version.", check)
@@ -125,6 +127,8 @@ func installedSkill(version string) skillManifest {
 	human("keyboard selection")
 	add("new", "new TITLE [schedule] [--agenda-stdin] [--request-id ID] [--json]", "new Planning --date 2099-01-02 --timezone America/New_York --time 10:00 --duration 45m --request-id "+id+" --agenda-stdin --json", edit, "approved local note and fresh random lowercase 32-hex request ID for automation", "text or JSON id, path, schedule", "Reads template and creates a prepared note. No capture or calendar write.", "After interruption retry only with the same ID, title, resolved schedule and agenda. Preserve conflicting notes.")
 	stdin("optional UTF-8 agenda via --agenda-stdin", "Discuss milestones")
+	add("new.open", "new TITLE [schedule] [--agenda-stdin] [--request-id ID] --open [--json]", "new Planning --date 2099-01-02 --request-id bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --open --json", nav, "approved note, workspace navigation and fresh random lowercase 32-hex request ID for automation", "text or JSON id, path, schedule even on navigation failure", "Creates a local preparation then opens that ID in the managed workspace. No recording, provider or calendar write. Recovery and replay skip Open.", "Keep the result. After interruption recover only with identical request ID, title, resolved schedule and agenda. For navigation use open --meeting ID, never repeat creation. Check unconfirmed launches manually before any further action.")
+	stdin("optional UTF-8 agenda via --agenda-stdin", "")
 	add("meetings.upcoming", "meetings upcoming [--json]", "meetings upcoming --json", meta, "history access", "text or JSON meetings, partial, issues", "Lists upcoming local preparations.", inspect)
 	add("meetings.reschedule", "meetings reschedule ID schedule [--json]", "meetings reschedule "+id+" --date 2099-01-03 --json", write, "unrecorded preparation and replacement date", "text or JSON id, path, schedule", "Replaces local schedule only, without moving the note.", inspect)
 	for _, selector := range []string{"meeting", "since"} {
@@ -137,8 +141,8 @@ func installedSkill(version string) skillManifest {
 	}
 	add("open", "open", "open", nav, "active or latest note and configured workspace", "JSON recording status or meeting association", "Opens without recording. Target can change. Rex uses manual directions on stderr, not desktop focus.", "Confirm the target and use open --meeting ID.")
 	add("open.meeting", "open --meeting ID", "open --meeting "+id, nav, "exact note and managed Neovim workspace", meetingJSON, "Opens the selected note without starting or stopping capture. Follow manual Rex tab directions on stderr.", inspect)
-	add("start", "start"+backend, "start", workspace, "capture consent, permissions, backend approval and configured workspace", statusJSON, startEffects+" Opens tmux or prepares a background Rex tab for manual selection. With active capture, plain start can reopen tmux but skips Rex navigation. An override then fails.", reconcile)
-	add("start.prepared", "start --meeting ID"+backend, "start --meeting "+id, workspace, "idle recorder, eligible prepared ID, capture consent, backend approval and configured workspace", statusJSON, "Reserves the original note once, starts hosted transcription and opens tmux or prepares a background Rex tab for manual selection. Automatic recap, export and naming may follow.", reconcile)
+	add("start", "start"+startFlags, "start", workspace, "capture consent, permissions, backend approval and configured workspace", statusJSON, startEffects+" Opens tmux or prepares a background Rex tab for manual selection. With active capture, plain start can reopen tmux but skips Rex navigation. An override then fails."+tabEffects, reconcile)
+	add("start.prepared", "start --meeting ID"+startFlags, "start --meeting "+id, workspace, "idle recorder, eligible prepared ID, capture consent, backend approval and configured workspace", statusJSON, "Reserves the original note once, starts hosted transcription and opens tmux or prepares a background Rex tab for manual selection. Automatic recap, export and naming may follow."+tabEffects, reconcile)
 	add("quick", "quick", "quick", control, "idle recorder, capture consent, permissions and backend approval", statusJSON, startEffects+" No editor.", reconcile)
 	const record = "record [--mic ID] [--output DIR] [--max-duration 3h]"
 	add("record", record, "record", "recording_control local_mutation", "capture consent, permissions, idle recorder and new output directory", statusJSON, "Local microphone and system capture only. No meeting note.", reconcile)

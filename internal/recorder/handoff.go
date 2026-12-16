@@ -42,6 +42,9 @@ func beginStart(p paths, toggle bool) (*attempt, status, error) {
 		return nil, status{}, err
 	}
 	if s.Live {
+		if p.tab != tabDefault {
+			return nil, status{}, errors.New("cannot override tab selection while a recording is active; check trailmix status")
+		}
 		if toggle {
 			// Pin before releasing the decision lock. Never redial.
 			conn, err := net.DialTimeout("unix", p.socket, time.Second)

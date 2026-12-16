@@ -169,6 +169,14 @@ func publishPrepared(d catalogDir, name string, data []byte, prior *[32]byte) er
 }
 
 func (q prepareRequest) apply(home string) (preparation, error) {
+	var fresh bool
+	return q.applyTracking(home, &fresh)
+}
+
+// Only the invocation publishing a brand new intent may Open after commit.
+// Decide under the preparation lock, including pending-note recovery.
+func (q prepareRequest) applyTracking(home string, fresh *bool) (preparation, error) {
+	*fresh = false
 	var p preparation
 	root, err := writableDir(filepath.Join(home, "prepared"))
 	if err != nil {
@@ -274,5 +282,7 @@ func (q prepareRequest) apply(home string) (preparation, error) {
 	if err != nil {
 		return p, err
 	}
-	return p, publishPrepared(root, p.ID+".json", data, &prior)
+	err = publishPrepared(root, p.ID+".json", data, &prior)
+	*fresh = !exists && err == nil
+	return p, err
 }
