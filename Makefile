@@ -101,8 +101,14 @@ dist: clean
 	$(MAKE) build ARCHS="arm64 x86_64" VERSION=$(VERSION)
 	mkdir -p $(DIST)
 	cp bin/trailmix LICENSE README.md $(DIST)/
+	mkdir -p $(DIST)/docs/features
+	cp docs/README.md docs/assistant.md docs/changelog.md docs/development.md \
+		docs/getting-started.md docs/macos.md docs/meetings.md docs/neovim.md \
+		docs/recording.md docs/scripting.md docs/storage.md docs/transcription.md \
+		docs/workspaces.md $(DIST)/docs/
+	cp docs/features/citation-benchmark.md docs/features/transcription-fixture-replay.md $(DIST)/docs/features/
 	ditto $(CAPTURE_APP) $(DIST)/TrailMixCapture.app
-	tar -C dist -czf $(DIST).tar.gz $(notdir $(DIST))
+	COPYFILE_DISABLE=1 tar -C dist -czf $(DIST).tar.gz $(notdir $(DIST))
 	cd dist && shasum -a 256 $(notdir $(DIST)).tar.gz > $(notdir $(DIST)).tar.gz.sha256
 
 clean:

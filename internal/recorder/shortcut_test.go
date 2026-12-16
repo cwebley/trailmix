@@ -35,10 +35,10 @@ func (approved shortcutProfile) dispatch(actual shortcutProfile, visible bool, r
 }
 
 func TestExternalShortcutExamples(t *testing.T) {
-	data, err := os.ReadFile("../../README.md")
+	data, err := os.ReadFile("../../docs/macos.md")
 	catalogOK(t, err)
-	_, section, _ := strings.Cut(string(data), "### Optional external shortcuts\n")
-	section, _, _ = strings.Cut(section, "### Optional macOS menu bar observer")
+	_, section, _ := strings.Cut(string(data), "## Optional external shortcuts\n")
+	section, _, _ = strings.Cut(section, "## Optional macOS menu bar observer")
 	_, block, _ := strings.Cut(section, "```json\n")
 	raw, _, _ := strings.Cut(block, "\n```")
 	var profile shortcutProfile
