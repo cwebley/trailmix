@@ -33,7 +33,10 @@ type Menu struct {
 	pendingNotice string
 }
 
-type menuRow struct{ ID, Label, Revision string }
+type menuRow struct {
+	ID, Label, Revision string
+	Prepared            bool
+}
 type menuHistory struct {
 	Recent, Upcoming []menuRow
 	Status           string
@@ -305,6 +308,7 @@ func browseMeetings(home string, now time.Time, full bool) menuHistory {
 		if full {
 			row.row.Label = label + "  " + string(title)
 			row.row.Revision = a.panelRevision(future)
+			row.row.Prepared = a.prep != nil && n.Directory == "" && a.prep.Intent == "prepared"
 			if a.prep != nil && n.Directory == "" && a.prep.Intent == "reserved" {
 				row.row.Label = "Unresolved reservation. Check meetings show.  " + row.row.Label
 			}

@@ -216,7 +216,7 @@ final class Picker: NSPanel, NSWindowDelegate, NSSearchFieldDelegate {
         }
         if preparing {
             for field in form { y += 8; place(field, height: 25) }
-            actions.stringValue = "Tab Next field     ⌘P Review preparation     Esc Cancel" + stop
+            actions.stringValue = (snapshot.Busy ? "Checking preparation" : "Tab Next field     ⌘P Review preparation") + "     Esc Cancel" + stop
             return
         }
         var previous = ""
@@ -241,11 +241,17 @@ final class Picker: NSPanel, NSWindowDelegate, NSSearchFieldDelegate {
         } else if let inspected = model.inspected {
             detail.stringValue = "Meeting ID   " + inspected.ID
         }
-        actions.stringValue = model.inspected == nil ? "↑↓ Navigate     Return Inspect" : "⌘O Open notes"
+        actions.stringValue = model.rows.isEmpty ? "" : "↑↓ Navigate     Return Inspect"
+        if model.inspected != nil {
+            actions.stringValue = snapshot.Navigation == "Opening notes" ? "" : "⌘O Open notes"
+        }
         if snapshot.Actions {
-            if model.inspected != nil { actions.stringValue += "   ⌘R: Record this meeting" }
-            actions.stringValue += snapshot.Pending ? "   ⌘P: Retry Prepare" : "   ⌘P: Prepare"
-            actions.stringValue += "   ⌘K: Quick recording" + stop
+            if model.canRecord { actions.stringValue += "   ⌘R: Record this meeting" }
+            if !snapshot.Busy {
+                actions.stringValue += snapshot.Pending ? "   ⌘P: Retry Prepare" : "   ⌘P: Prepare"
+            }
+            if model.canStart { actions.stringValue += "   ⌘K: Quick recording" }
+            actions.stringValue += stop
         }
         actions.stringValue += "     Esc Dismiss"
     }
@@ -284,14 +290,15 @@ final class Picker: NSPanel, NSWindowDelegate, NSSearchFieldDelegate {
     private var reviewing: Bool { model.stopTarget != nil || (snapshot?.Ticket ?? 0) != 0 }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if isKeyWindow && event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
+        if isVisible && isKeyWindow && event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
             switch event.charactersIgnoringModifiers {
             case "q": NSApp.terminate(nil); return true
             case "o" where !preparing && !reviewing:
+                guard !event.isARepeat, snapshot?.Navigation != "Opening notes", model.inspected != nil else { return true }
                 send(.init(Kind: "cancel"))
                 apply(model.press(.open, repeated: event.isARepeat)); return true
             case "p" where snapshot?.Actions == true && !reviewing:
-                guard !event.isARepeat else { return true }
+                guard !event.isARepeat, snapshot?.Busy == false else { return true }
                 if snapshot?.Pending == true {
                     send(.init(Kind: "retry"))
                 } else if preparing {
@@ -323,9 +330,10 @@ final class Picker: NSPanel, NSWindowDelegate, NSSearchFieldDelegate {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if isKeyWindow && event.type == .keyDown && (search.currentEditor() as? NSTextView)?.hasMarkedText() != true {
+        if isVisible && isKeyWindow && event.type == .keyDown && (firstResponder as? NSTextView)?.hasMarkedText() != true {
             let keys: [UInt16: PickerModel.Key] = [125: .down, 126: .up, 36: .enter, 76: .enter, 53: .escape]
             if let key = keys[event.keyCode], key == .escape || (!preparing && !reviewing) {
+                if event.isARepeat && key == .enter { return }
                 send(.init(Kind: "cancel"))
                 apply(model.press(key, repeated: event.isARepeat)); return
             }

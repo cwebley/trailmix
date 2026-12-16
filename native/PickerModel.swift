@@ -3,6 +3,7 @@ import Foundation
 struct PickerSnapshot: Decodable {
     struct Row: Decodable, Equatable {
         let ID, Label, Revision: String
+        var Prepared = false
 
         // The full catalog separates schedule and title with two spaces.
         // Keep exceptional labels (including unresolved reservations) intact.
@@ -23,6 +24,7 @@ struct PickerSnapshot: Decodable {
     let History: History
     var Actions = false
     var Pending = false
+    var Busy = false
     var Stop: UInt64 = 0
     var Ticket: UInt64 = 0
     var Prompt = ""
@@ -47,6 +49,13 @@ struct PickerModel {
         var Title = "", Date = "", Clock = "", Zone = "", Duration = "", Agenda = ""
     }
 
+    var canStart: Bool {
+        guard let s = snapshot else { return false }
+        return s.Actions && !s.Busy && s.Stop == 0 && (s.Status == "idle" || s.Status == "unknown")
+    }
+
+    var canRecord: Bool { canStart && inspected?.Prepared == true }
+
     mutating func action(_ key: String, repeated: Bool) -> Request? {
         guard !repeated, let s = snapshot, s.Actions else { return nil }
         if key == "s", s.Stop != 0 {
@@ -59,9 +68,9 @@ struct PickerModel {
             return Request(Kind: "stop", Ticket: target)
         }
         if key == "y", s.Ticket != 0 { return Request(Kind: "confirm", Ticket: s.Ticket) }
-        guard s.Ticket == 0 else { return nil }
+        guard s.Ticket == 0, canStart else { return nil }
         if key == "k" { return Request(Kind: "quick") }
-        if key == "r", let inspected, inspected.ID == selected {
+        if key == "r", canRecord, let inspected, inspected.ID == selected {
             return Request(Kind: "record", ID: inspected.ID, Revision: inspected.Revision)
         }
         return nil

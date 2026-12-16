@@ -99,6 +99,7 @@ func (p *Panel) actionView(v *PanelView, click stopSelection) {
 		return
 	}
 	v.Actions = true
+	v.Busy = p.busy || p.review != nil && p.review.prompt == ""
 	if click != p.selected {
 		p.serial++
 		p.selected = click

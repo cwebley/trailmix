@@ -24,6 +24,7 @@ type workspacePlan struct {
 	tmux         *navigation.Navigator
 	rexPreferred bool
 	repeated     bool
+	pickerRecord bool
 }
 
 func planWorkspace(p paths) (workspacePlan, error) {
@@ -177,6 +178,13 @@ func rexChanged(sent *rexOwner) error {
 	return stateChanged
 }
 
+func (plan workspacePlan) navigatePrepared(p paths, n meetingNote, live *writerIdentity, consent startConsent) error {
+	// The panel envelope carries no verified pre-activation app or
+	// post-dismissal observation. Never substitute the CLI's foreground.
+	plan.pickerRecord = consent.backend != ""
+	return plan.navigate(p, n, false, false, live)
+}
+
 // The guard covers owner discovery through dispatch and selection. Stop
 // never takes it. Historical callers also hold the exact artifact lock.
 func (plan workspacePlan) navigate(p paths, n meetingNote, explicit, historical bool, live *writerIdentity) error {
@@ -287,7 +295,7 @@ func (plan workspacePlan) navigate(p paths, n meetingNote, explicit, historical 
 		}
 		b.Endpoint = adapter.endpoint
 		op := adapter.rexOpen
-		if p.tab == tabPreserve {
+		if p.tab == tabPreserve || plan.pickerRecord {
 			op.selection = nil
 		}
 		op.writer = func() bool { return rexWriter(p, live) }

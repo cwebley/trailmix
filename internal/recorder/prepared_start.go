@@ -204,7 +204,7 @@ func startPrepared(p paths, consent startConsent) error {
 	}
 	err = r.checkNote()
 	if err == nil {
-		err = plan.navigate(p, *s.Note, false, false, &a.identity)
+		err = plan.navigatePrepared(p, *s.Note, &a.identity, consent)
 	}
 	if err != nil {
 		// Stop or a replacement writer may have won during navigation.

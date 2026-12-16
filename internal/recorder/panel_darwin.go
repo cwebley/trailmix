@@ -27,7 +27,7 @@ type Panel struct {
 }
 
 type PanelView struct {
-	Actions, Pending         bool
+	Actions, Pending, Busy   bool
 	Stop, Ticket             uint64
 	Prompt, Result, Delivery string
 	Status, Navigation       string

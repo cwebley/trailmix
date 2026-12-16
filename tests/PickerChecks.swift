@@ -63,13 +63,31 @@ struct PickerChecks {
                                   History: .init(Recent: [a], Upcoming: nil, Status: ""))
         picker.refresh(live)
         precondition(picker.action("k", repeated: false) == nil)
+        precondition(picker.press(.enter) == nil && picker.press(.open) == .open(a))
         live.Actions = true
         live.Stop = 7
         picker.refresh(live)
+        precondition(!picker.canStart && picker.action("k", repeated: false) == nil)
+        var prepared = a
+        prepared.Prepared = true
+        var idle = PickerSnapshot(Status: "idle", Navigation: "", Activity: 3,
+                                  History: .init(Recent: [b], Upcoming: [prepared], Status: ""), Actions: true)
+        picker.refresh(idle)
+        picker.filter(b.ID)
+        precondition(picker.press(.enter) == nil && !picker.canRecord)
+        precondition(picker.action("r", repeated: false) == nil && picker.press(.open) == .open(b))
+        picker.filter(a.ID)
         precondition(picker.action("r", repeated: false) == nil)
         precondition(picker.press(.enter) == nil && picker.action("y", repeated: false) == nil)
         precondition(picker.action("r", repeated: false) == .init(Kind: "record", ID: a.ID, Revision: "1"))
         precondition(picker.action("k", repeated: false) == .init(Kind: "quick"))
+        precondition(picker.press(.open) == .open(prepared))
+        idle.Busy = true
+        picker.refresh(idle)
+        precondition(picker.press(.enter) == nil && !picker.canRecord)
+        precondition(picker.action("k", repeated: false) == nil)
+        live.Busy = true
+        picker.refresh(live)
         for key in ["r", "k", "s", "y"] { precondition(picker.action(key, repeated: true) == nil) }
         precondition(picker.action("s", repeated: false)?.Kind == "cancel")
         live.Stop = 8
@@ -77,6 +95,7 @@ struct PickerChecks {
         precondition(picker.action("y", repeated: false) == nil)
         precondition(picker.action("s", repeated: false)?.Kind == "cancel")
         precondition(picker.action("y", repeated: false) == .init(Kind: "stop", Ticket: 8))
+        live.Busy = false
         live.Ticket = 12
         picker.refresh(live)
         precondition(picker.action("y", repeated: true) == nil)
