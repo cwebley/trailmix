@@ -72,6 +72,10 @@ func historicalFile(path string) ([]byte, string) {
 }
 
 func historicalNote(home, id string) (meetingNote, string, error) {
+	return exactSavedNote(home, id, true)
+}
+
+func exactSavedNote(home, id string, requireTmux bool) (meetingNote, string, error) {
 	var n meetingNote
 	if !meeting.ValidID(id) {
 		return n, "", errors.New("invalid_id")
@@ -99,7 +103,7 @@ func historicalNote(home, id string) (meetingNote, string, error) {
 		n.Session = "trailmix-" + n.Date
 		n.Window = a.prep.CreatedAt.Format("15:04")
 	}
-	if n.Date == "" || n.Session != "trailmix-"+n.Date || n.Path == "" || strings.ContainsAny(n.Path, "\r\n\t") {
+	if n.Date == "" || (requireTmux && n.Session != "trailmix-"+n.Date) || n.Path == "" || strings.ContainsAny(n.Path, "\r\n\t") {
 		return n, "", errors.New("invalid_association")
 	}
 	data, problem := historicalFile(n.Path)
