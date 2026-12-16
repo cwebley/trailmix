@@ -17,7 +17,7 @@ func routedFixture(t *testing.T) (paths, *rexFixture, *session) {
 	f := newRexFixture(t)
 	p.home, p.meetingID = f.Home, f.ID
 	a := &rexAdapter{preferred: true, endpoint: f.Endpoint, rexOpen: f.rexOpen, tmuxOwner: func(navigation.Target) (func() error, error) { return nil, nil }}
-	a.showNote = func(r rexRecord) error {
+	a.showNote = func(r rexRecord, _ func() bool) error {
 		if r.Owner != f.owner || r.Path != f.Path {
 			t.Error("wrong buffer")
 		}
@@ -38,7 +38,7 @@ func TestRouteActiveAndExplicit(t *testing.T) {
 	controlPeer(t, p, s.handleControl)
 	shown := 0
 	a := p.workspaceAdapter
-	a.showNote = func(rexRecord) error { shown++; return nil }
+	a.showNote = func(rexRecord, func() bool) error { shown++; return nil }
 	catalogOK(t, workspace(p, "start"))
 	catalogOK(t, workspace(p, "start"))
 	a.inspect = func(rexRecord) (rexEvidence, error) {
@@ -162,7 +162,7 @@ func TestRouteTargetedStop(t *testing.T) {
 			case "dispatch":
 				a.dispatch = func(x rexAttempt) error { hold(); return f.dispatch(x) }
 			case "show":
-				a.showNote = func(rexRecord) error { hold(); return nil }
+				a.showNote = func(rexRecord, func() bool) error { hold(); return nil }
 			case "select":
 				a.selectTab = func(rexOwner) error { hold(); return nil }
 			}

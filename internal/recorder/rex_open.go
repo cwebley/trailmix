@@ -10,9 +10,7 @@ import (
 	"github.com/cwebley/trailmix/internal/meeting"
 )
 
-// Evidence is simulated in 022. A future adapter must obtain a fresh 021
-// mutation inventory (including registered peers, swaps and sidecars), not
-// the more permissive read-only snapshot. No positive proof by default.
+// Only a fresh mutation inventory can authorize reuse or dispatch.
 type rexEvidence struct {
 	Attempt                        rexAttempt
 	PeersChecked, Unsafe, Conflict bool
@@ -36,12 +34,12 @@ func (e rexEvidence) matches(r rexRecord) bool {
 		e.Socket == r.RPC && e.Process == e.Owner.Editor && e.Member && e.Ancestry && e.Owner.valid() && (r.State == "pending" || r.Owner == e.Owner)
 }
 
-// No real transport. A dispatch error (even context
-// cancellation) cannot tell us whether the server accepted the request.
+// A dispatch error cannot tell us whether the server accepted the request.
 type rexOpen struct {
 	inspect   func(rexRecord) (rexEvidence, error)
+	prepare   func(rexAttempt, bool, func() bool) (func(rexAttempt) error, error)
 	dispatch  func(rexAttempt) error
-	showNote  func(rexRecord) error
+	showNote  func(rexRecord, func() bool) error
 	selectTab func(rexOwner) error
 }
 
@@ -94,12 +92,15 @@ func (op rexOpen) locked(ctx context.Context, p paths, b rexBinding, explicitOpe
 		}
 		r = next
 		// Recheck after fsync. Only this stack frame knows dispatch hasn't begun.
+		var abort error
+		if op.prepare != nil {
+			op.dispatch, abort = op.prepare(r.rexAttempt, explicitOpen, current)
+		}
 		e, err = op.inspect(r)
 		if now, readErr := s.read(); readErr != nil || now != r {
 			return errRexRecord
 		}
 		_, socketErr := os.Lstat(r.RPC)
-		var abort error
 		if !current() {
 			abort = stateChanged
 		} else if err != nil || e.Attempt != r.rexAttempt || !e.clear() || e.Closed || !os.IsNotExist(socketErr) || ctx.Err() != nil {
@@ -124,6 +125,9 @@ func (op rexOpen) locked(ctx context.Context, p paths, b rexBinding, explicitOpe
 	e, err := op.inspect(r)
 	if !current() {
 		return stateChanged
+	}
+	if errors.Is(err, errLocalRex) {
+		return errors.Join(errRexUncertain, errLocalRex)
 	}
 	if err != nil || e.Attempt != r.rexAttempt {
 		return errRexUncertain
@@ -167,7 +171,10 @@ func (op rexOpen) locked(ctx context.Context, p paths, b rexBinding, explicitOpe
 			return stateChanged
 		}
 		if op.showNote != nil {
-			err = op.showNote(r)
+			err = op.showNote(r, func() bool {
+				now, err := s.read()
+				return err == nil && now == r && ctx.Err() == nil && current()
+			})
 			if !current() {
 				return stateChanged
 			}
@@ -184,6 +191,9 @@ func (op rexOpen) locked(ctx context.Context, p paths, b rexBinding, explicitOpe
 			if now, err := s.read(); err != nil || now != r {
 				return errRexRecord
 			}
+		}
+		if op.selectTab == nil {
+			return nil
 		}
 		err = op.selectTab(r.Owner)
 		if !current() {
