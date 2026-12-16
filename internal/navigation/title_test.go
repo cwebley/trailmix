@@ -23,7 +23,7 @@ func titleTestNavigator(t *testing.T, output string) (*Navigator, string) {
 }
 
 func TestTitleRefusesLiveTaggedPaneRegardlessOfBufferState(t *testing.T) {
-	n, _ := titleTestNavigator(t, "$1:@2\t%3\tmeeting-id\t/old.md\t0\t/missing-editor.sock")
+	n, _ := titleTestNavigator(t, "$1:@2\t%3\tmeeting-id\t/old.md\t0\t/missing-editor.sock\t123")
 	// The dead socket is uncertainty, not proof that hidden or clean buffers are gone.
 	if err := n.checkTitlePanes(Target{ID: "meeting-id"}); err == nil || !strings.Contains(err.Error(), "close") {
 		t.Fatalf("live pane accepted: %v", err)
@@ -31,7 +31,7 @@ func TestTitleRefusesLiveTaggedPaneRegardlessOfBufferState(t *testing.T) {
 }
 
 func TestRetitleUpdatesTagsAndWindowWithoutOpeningEditor(t *testing.T) {
-	n, log := titleTestNavigator(t, "$1:@2\t%3\tmeeting-id\t/old.md\t1\t/stale.sock")
+	n, log := titleTestNavigator(t, "$1:@2\t%3\tmeeting-id\t/old.md\t1\t/stale.sock\t123")
 	before := Target{ID: "meeting-id", Path: "/old.md", Window: "09:07"}
 	after := before
 	after.Path = "/new's note.md"
@@ -54,7 +54,7 @@ func TestTitlePaneInspectionFailsClosed(t *testing.T) {
 	if err := n.checkTitlePanes(Target{ID: "meeting-id"}); err == nil {
 		t.Fatal("malformed inspection accepted")
 	}
-	n, log := titleTestNavigator(t, "$1:@2\t%3\tmeeting-id\t/unexpected.md\t1\t/stale.sock")
+	n, log := titleTestNavigator(t, "$1:@2\t%3\tmeeting-id\t/unexpected.md\t1\t/stale.sock\t123")
 	if err := n.retitle(Target{ID: "meeting-id", Path: "/old.md"}, Target{Path: "/new.md"}); err == nil {
 		t.Fatal("retagged unrelated path")
 	}
@@ -110,7 +110,7 @@ func TestTitleInspectsOtherManagedEditorsHiddenBuffers(t *testing.T) {
 }
 
 func TestTitleRefusesMatchingPaneWithoutControlSocket(t *testing.T) {
-	n, _ := titleTestNavigator(t, "$1:@2\t%3\tmeeting-id\t/old.md\t0\t")
+	n, _ := titleTestNavigator(t, "$1:@2\t%3\tmeeting-id\t/old.md\t0\t\t123")
 	if err := n.checkTitlePanes(Target{ID: "meeting-id"}); err == nil {
 		t.Fatal("matching live pane without socket accepted")
 	}

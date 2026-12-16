@@ -1,7 +1,14 @@
 -- Advertise only the RPC endpoint. The recorder reads buffers over Neovim RPC;
 -- neither the registry nor its filenames contain note paths or note contents.
-local M = {}
+-- The live registry also exposes a load generation over RPC. Keep it out
+-- of the on-disk record: updating that file must not interrupt discovery.
+local M = { generation = 0 }
+
+function M.loaded()
+  M.generation = M.generation + 1
+end
 local uv = vim.uv or vim.loop
+local peers = require("trailmix.peers")
 local registration, registered_socket, private_socket
 
 local function home()
@@ -9,6 +16,8 @@ local function home()
   path = path and path ~= "" and path or vim.fn.expand("~/Library/Application Support/TrailMix")
   return vim.fn.fnamemodify(path, ":p"):gsub("/+$", "")
 end
+
+M.home = home
 
 function M.stop()
   if registration then pcall(uv.fs_unlink, registration); registration, registered_socket = nil, nil end
@@ -25,7 +34,8 @@ function M.update(loaded)
   if registration == target and stat and stat.type == "file" and stat.uid == uv.getuid()
     and stat.mode % 512 == 384 and parent and parent.type == "directory" and parent.uid == uv.getuid()
     and parent.mode % 512 == 448
-    and registered_socket == (vim.v.servername:sub(1, 1) == "/" and vim.v.servername or private_socket)
+    and peers.identity(registered_socket)
+    and registered_socket == (private_socket or vim.v.servername)
     and vim.tbl_contains(vim.fn.serverlist(), registered_socket) then return true end
   M.stop()
   local function fail(reason)
@@ -40,7 +50,8 @@ function M.update(loaded)
   end
   if not uv.fs_chmod(directory, 448) then return fail("cannot make the editor registry owner-only") end
   local socket = vim.v.servername
-  if socket:sub(1, 1) ~= "/" then
+  if not peers.identity(socket) then
+    if not peers.private(root) then return fail("the private editor socket needs an owner-only state directory") end
     local path = root .. "/e-" .. vim.fn.getpid() .. ".sock"
     local started, address = pcall(vim.fn.serverstart, path)
     if not started or type(address) ~= "string" or address:sub(1, 1) ~= "/" then
@@ -48,7 +59,7 @@ function M.update(loaded)
     end
     private_socket, socket = address, address
     -- The endpoint is private even when the state home already existed.
-    if not uv.fs_chmod(socket, 384) then return fail("cannot make the private editor socket owner-only") end
+    if not uv.fs_chmod(socket, 384) or not peers.identity(socket) then return fail("cannot make the private editor socket owner-only") end
   end
   local temporary = target .. "." .. tostring(uv.hrtime()) .. ".tmp"
   local fd = uv.fs_open(temporary, "wx", 384)

@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -189,7 +188,7 @@ func TestShowNotePrefersTheNoteWindowOverThePanel(t *testing.T) {
   return "ok"
 end)()`)
 	n := &Navigator{nvim: nvim, home: home}
-	if err := n.showNote(note, socket, strconv.Itoa(editor.Process.Pid)); err != nil {
+	if err := n.displayNote(note, socket, editor.Process.Pid, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := lua(`vim.api.nvim_get_current_win() == _G.note_win and vim.api.nvim_win_get_buf(_G.panel_win) == _G.panel_buf and "ok" or "moved"`); got != "ok" {
@@ -202,7 +201,7 @@ end)()`)
   vim.api.nvim_set_current_win(_G.panel_win)
   return "ok"
 end)()`)
-	if err := n.showNote(note, socket, strconv.Itoa(editor.Process.Pid)); err != nil {
+	if err := n.displayNote(note, socket, editor.Process.Pid, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := lua(`vim.api.nvim_get_current_win() == _G.note_win and vim.api.nvim_win_get_buf(_G.panel_win) == _G.panel_buf and vim.fn.expand("%:t") == "meeting.md" and "ok" or "moved"`); got != "ok" {

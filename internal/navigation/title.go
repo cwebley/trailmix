@@ -3,13 +3,9 @@ package navigation
 import (
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
-	"time"
 )
 
 // CheckTitleSafety refuses even clean buffers in managed or registered editors.
@@ -40,72 +36,21 @@ func (n *Navigator) checkTitlePanes(note Target) error {
 }
 
 func (n *Navigator) checkManagedTitleSockets(note Target, panes []titlePane) error {
-	sockets := map[string]bool{} // true means a live pane requires a reachable endpoint.
+	required := map[string]string{}
 	for _, pane := range panes {
-		if pane.dead == "0" && pane.socket != "" {
-			sockets[pane.socket] = true
+		if pane.dead == "0" && (pane.id != "" || pane.path != "" || pane.socket != "") {
+			if !managedSocket(n.home, pane.socket) || pane.pid == "" || required[pane.socket] != "" {
+				return errEditor
+			}
+			required[pane.socket] = pane.pid
 		}
 	}
-	expectedPIDs := map[string]int{}
-	if n.home != "" {
-		registered, err := recapEditorSockets(n.home)
-		if err != nil {
-			return err
-		}
-		for socket, pid := range registered {
-			expectedPIDs[socket] = pid
-			sockets[socket] = sockets[socket] || pid != 0
-		}
+	state, err := n.paneInventory(note, required)
+	if err != nil {
+		return err
 	}
-	for socket, required := range sockets {
-		connection, err := net.DialTimeout("unix", socket, 300*time.Millisecond)
-		if err != nil {
-			if !required && (errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist)) {
-				continue
-			}
-			return fmt.Errorf("cannot inspect managed editor %s; close its editor pane and retry title: %w", socket, err)
-		}
-		connection.Close()
-		nvim := n.nvim
-		if nvim == "" {
-			nvim, err = executable("nvim")
-			if err != nil {
-				return err
-			}
-		}
-		quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-		code := `(function()
-  local paths = {}
-  for i = 1, 3 do paths[_A[i]] = true; local real = vim.uv.fs_realpath(_A[i]); if real then paths[real] = true end end
-  local marker = "<!-- trailmix: meeting " .. _A[4] .. " -->"
-  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-    if vim.api.nvim_buf_is_loaded(buf) then
-      local name = vim.api.nvim_buf_get_name(buf)
-      if paths[name] or paths[vim.uv.fs_realpath(name) or ""] then return "loaded:" .. vim.fn.getpid() end
-      for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
-        if line:find(marker, 1, true) then return "loaded:" .. vim.fn.getpid() end
-      end
-    end
-  end
-  return "clear:" .. vim.fn.getpid()
-end)()`
-		base := strings.TrimSuffix(note.Path, filepath.Ext(note.Path))
-		expression := "luaeval(" + quote(code) + ", [" + quote(note.Path) + ", " + quote(base+".transcript.md") + ", " + quote(base+".answers.md") + ", " + quote(note.ID) + "])"
-		result, err := run(nvim, "--server", socket, "--remote-expr", expression)
-		if err != nil {
-			return fmt.Errorf("cannot inspect managed editor %s; close its pane and retry title: %w", socket, err)
-		}
-		state, pidText, ok := strings.Cut(result, ":")
-		pid, parseErr := strconv.Atoi(pidText)
-		if !ok || parseErr != nil || pid < 2 || (expectedPIDs[socket] != 0 && expectedPIDs[socket] != pid) {
-			return fmt.Errorf("cannot inspect managed editor %s; editor identity changed or returned invalid state", socket)
-		}
-		if state == "loaded" {
-			return fmt.Errorf("close loaded meeting note and sidecar buffers in managed editor %s, including hidden or clean buffers, then retry title", socket)
-		}
-		if state != "clear" {
-			return fmt.Errorf("cannot inspect managed editor %s; unexpected buffer response; close its pane and retry title", socket)
-		}
+	if state.related {
+		return errors.New("close loaded meeting note and sidecar buffers, including hidden or clean buffers, then retry title")
 	}
 	return nil
 }
@@ -124,10 +69,10 @@ func titleNavigator(home string) (*Navigator, error) {
 	return &Navigator{tmux: tmux, home: home}, nil
 }
 
-type titlePane struct{ window, pane, id, path, dead, socket string }
+type titlePane struct{ window, pane, id, path, dead, socket, pid string }
 
 func (n *Navigator) titlePanes() ([]titlePane, error) {
-	text, err := run(n.tmux, "-N", "list-panes", "-a", "-F", "#{session_id}:#{window_id}\t#{pane_id}\t#{@trailmix_meeting}\t#{@trailmix_note}\t#{pane_dead}\t#{@trailmix_editor}")
+	text, err := run(n.tmux, "-N", "list-panes", "-a", "-F", "#{session_id}:#{window_id}\t#{pane_id}\t#{@trailmix_meeting}\t#{@trailmix_note}\t#{pane_dead}\t#{@trailmix_editor}\t#{pane_pid}")
 	if err != nil {
 		if strings.Contains(text, "no server running") || strings.Contains(text, "No such file or directory") {
 			return nil, nil
@@ -140,14 +85,10 @@ func (n *Navigator) titlePanes() ([]titlePane, error) {
 	}
 	for _, line := range strings.Split(text, "\n") {
 		f := strings.Split(line, "\t")
-		// run trims trailing whitespace, including the empty final socket field.
-		if len(f) == 5 {
-			f = append(f, "")
-		}
-		if len(f) != 6 {
+		if len(f) != 7 || (f[4] != "0" && f[4] != "1") {
 			return nil, errors.New("cannot inspect meeting panes: unexpected tmux response")
 		}
-		result = append(result, titlePane{f[0], f[1], f[2], f[3], f[4], f[5]})
+		result = append(result, titlePane{f[0], f[1], f[2], f[3], f[4], f[5], f[6]})
 	}
 	return result, nil
 }

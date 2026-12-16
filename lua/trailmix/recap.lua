@@ -1,4 +1,4 @@
-local M = {}
+local M = { guarded_restore_version = 2 }
 local BEGIN = "<!-- trailmix: recap begin -->"
 local END = "<!-- trailmix: recap end -->"
 local sections = { "Summary", "Observations", "Questions to follow up", "My commitments" }
@@ -68,17 +68,35 @@ local function identity(lines)
   return not invalid and found or nil
 end
 
+local function sidecar_kind(buffer)
+  local path = vim.api.nvim_buf_get_name(buffer)
+  for _, name in ipairs({ path, uv.fs_realpath(path) }) do
+    local kind = name:match("%.([^.]+)%.md$")
+    if kind == "answers" or kind == "transcript" then return kind end
+  end
+end
+
 local function note_id(buffer)
   if not vim.api.nvim_buf_is_loaded(buffer) or vim.bo[buffer].buftype ~= "" or vim.b[buffer].trailmix_kind then return end
-  local path = vim.api.nvim_buf_get_name(buffer)
-  if path:match("%.answers%.md$") or path:match("%.transcript%.md$") then return end
+  if sidecar_kind(buffer) then return end
   return identity(vim.api.nvim_buf_get_lines(buffer, 0, -1, false))
+end
+
+-- A damaged marker still makes an ordinary buffer worth inspecting.
+-- Only note_id can authorize the rest of the recap workflow.
+local function candidate(buffer)
+  if not vim.api.nvim_buf_is_loaded(buffer) or vim.bo[buffer].buftype ~= "" or vim.b[buffer].trailmix_kind then return false end
+  if sidecar_kind(buffer) then return true end
+  for _, line in ipairs(vim.api.nvim_buf_get_lines(buffer, 0, -1, false)) do
+    if line:find("trailmix: meeting", 1, true) then return true end
+  end
+  return false
 end
 
 local function sidecar_id(buffer)
   if not vim.api.nvim_buf_is_loaded(buffer) or vim.bo[buffer].buftype ~= "" then return end
-  local kind = vim.api.nvim_buf_get_name(buffer):match("%.([^.]+)%.md$")
-  if kind ~= "answers" and kind ~= "transcript" then return end
+  local kind = sidecar_kind(buffer)
+  if not kind then return end
   local found, invalid
   outside(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), function(_, line)
     if line:find("trailmix: " .. kind, 1, true) then
@@ -195,7 +213,8 @@ local function decode(result, id, snapshot)
   return value
 end
 
-local function apply(buffer, current, plan, value)
+local function apply(buffer, current, plan, value, still_current)
+  local tick = vim.api.nvim_buf_get_changedtick(buffer)
   local owned = { BEGIN, "<!-- trailmix: recap result " .. value.recap_id .. " -->" }
   vim.list_extend(owned, value.lines)
   owned[#owned + 1] = END
@@ -244,18 +263,22 @@ local function apply(buffer, current, plan, value)
   for _, window in ipairs(vim.fn.win_findbuf(buffer)) do
     views[window] = vim.api.nvim_win_call(window, vim.fn.winsaveview)
   end
-  vim.api.nvim_buf_call(buffer, function()
-    -- Close any preceding insert/script undo block without changing its limit.
+  local changed = vim.api.nvim_buf_call(buffer, function()
+    -- OptionSet handlers can edit the note while closing the undo block.
     vim.cmd("let &g:undolevels = &g:undolevels")
+    if (still_current and not still_current()) or vim.api.nvim_buf_get_changedtick(buffer) ~= tick then return false end
     vim.api.nvim_buf_set_lines(buffer, from, to, false, replacement)
-    vim.cmd("let &g:undolevels = &g:undolevels")
+    vim.cmd("noautocmd let &g:undolevels = &g:undolevels")
+    return true
   end)
+  if not changed then return false end
   for window, view in pairs(views) do
     if vim.api.nvim_win_is_valid(window) and vim.api.nvim_win_get_buf(window) == buffer then
       view.lnum, view.topline = map(view.lnum), map(view.topline)
       vim.api.nvim_win_call(window, function() vim.fn.winrestview(view) end)
     end
   end
+  return true
 end
 
 local function unique_note(id, buffer)
@@ -392,7 +415,7 @@ end
 
 -- Pending results never own a buffer. Recheck its identity, path, layout and
 -- every window each time insertion is attempted, including after async reads.
-local function insert(token, value, explicit)
+local function insert(token, value, explicit, still_current)
   local buffer = token.buffer
   if not valid(token) then return false, "the original note buffer was closed or replaced" end
   if not associated(token, value.note_path) then return false, "recap belongs to a different note path" end
@@ -411,7 +434,17 @@ local function insert(token, value, explicit)
     if token.conflict then return false, token.reason or "another editor has this note open" end
     if cursor_in_region(buffer, plan) then return false, "a cursor is in the generated recap" end
   end
-  apply(buffer, current, plan, value)
+  if not still_current then
+    local ok, guard = pcall(function()
+      return require("trailmix.peers").plugin(editors.home(), token.realpath, token.id)
+    end)
+    if not ok or not guard then return false, "cannot verify other editors" end
+    still_current = function()
+      local checked, clear = pcall(guard)
+      return checked and clear and valid(token) and vim.bo[buffer].modifiable and not vim.bo[buffer].readonly
+    end
+  end
+  if not apply(buffer, current, plan, value, still_current) then return false, "the note or saved result changed" end
   applied[buffer] = { id = token.id, path = token.path, result_id = value.recap_id }
   local saved_lines, saved_eol = split(value.notes_snapshot)
   local saved = layout(saved_lines, saved_eol)
@@ -426,21 +459,32 @@ end
 
 -- CLI restore is not confirmation of swap recovery. Never switch buffers,
 -- clear a recovery flag or fetch a different result when a guard fails.
-local function pinned_file(path, digest)
-  local stat = uv.fs_lstat(path)
-  if not stat or stat.type ~= "file" or stat.size > 32 * 1024 * 1024 then return end
-  local file = io.open(path, "rb")
-  if not file then return end
-  local data = file:read("*a")
-  file:close()
-  if data and vim.fn.sha256(data) == digest then return data end
+local function pinned_file(path, expected, digest, flags)
+  if not expected or uv.fs_realpath(path) ~= expected then return end
+  local fd = uv.fs_open(path, flags, 0)
+  if not fd then return end
+  local stat = uv.fs_fstat(fd)
+  local data = stat and stat.type == "file" and stat.nlink == 1 and stat.size <= 32 * 1024 * 1024
+    and uv.fs_read(fd, stat.size + 1, 0)
+  uv.fs_close(fd)
+  if not data or #data ~= stat.size or vim.fn.sha256(data) ~= digest then return end
+  local now = uv.fs_lstat(path)
+  if now and now.type == "file" and now.nlink == 1 and now.dev == stat.dev and now.ino == stat.ino
+    and uv.fs_realpath(path) == expected then return data end
 end
 
-function M.restore_saved(pin)
+local function undoable(buffer)
+  local undo = vim.bo[buffer].undolevels
+  if undo == -123456 then undo = vim.go.undolevels end
+  return undo >= 1 and vim.bo[buffer].modifiable and not vim.bo[buffer].readonly
+end
+
+function M.restore_saved(pin, current, flags)
   local buffer, id = pin.buffer, pin.id
-  if epoch == 0 or title_exiting or vim.fn.getpid() ~= pin.pid or not vim.api.nvim_buf_is_loaded(buffer)
-    or requests[id] or not pinned_file(pin.path, pin.note_digest) then return "refused" end
-  local data = pinned_file(pin.latest, pin.digest)
+  if vim.v.vim_did_enter ~= 1 or epoch == 0 or title_exiting or vim.fn.getpid() ~= pin.pid
+    or not vim.api.nvim_buf_is_loaded(buffer)
+    or requests[id] or not flags or not pinned_file(pin.path, pin.canonical, pin.note_digest, flags) then return "refused" end
+  local data = pinned_file(pin.latest, pin.canonical_latest, pin.digest, flags)
   if not data then return "refused" end
   local ok, saved = pcall(vim.json.decode, data)
   if not ok or type(saved) ~= "table" then return "refused" end
@@ -448,13 +492,20 @@ function M.restore_saved(pin)
   local value = decode({ code = 0, stdout = vim.json.encode(saved) }, id)
   local token = token_for(buffer, id)
   local seconds, micros = uv.gettimeofday()
-  local undo = vim.bo[buffer].undolevels
-  if undo == -123456 then undo = vim.go.undolevels end
-  if not value or not associated(token, pin.path) or undo < 1
+  if not value or not associated(token, pin.path) or not undoable(buffer) or type(current) ~= "function"
     or seconds * 1000 + micros / 1000 > pin.expires
     or swap_buffers[buffer] or swap_paths[token.path] or vim.b[buffer].trailmix_recap_swap_pending
     or vim.api.nvim_buf_get_changedtick(buffer) ~= pin.tick then return "refused" end
-  if not insert(token, value, true) then return "refused" end
+  local function still_current()
+    if not valid(token) or not undoable(buffer) or not current()
+      or swap_buffers[buffer] or swap_paths[token.path] or vim.b[buffer].trailmix_recap_swap_pending
+      or not pinned_file(pin.path, pin.canonical, pin.note_digest, flags)
+      or not pinned_file(pin.latest, pin.canonical_latest, pin.digest, flags) then return false end
+    -- Inventory and hashing can outlast the request even if they began in time.
+    local now, fraction = uv.gettimeofday()
+    return now * 1000 + fraction / 1000 <= pin.expires and vim.api.nvim_buf_get_changedtick(buffer) == pin.tick
+  end
+  if not insert(token, value, true, still_current) then return "refused" end
   if discoveries[buffer] then discoveries[buffer].invalid = true end
   discoveries[buffer], pending[buffer], canceled[buffer] = nil, nil, nil
   return "applied"
@@ -779,18 +830,27 @@ local function discover_sidecars(sidecars)
   end
 end
 
+-- Keep a known editing copy discoverable if an edit temporarily breaks its
+-- marker. This evidence never grants permission to snapshot, insert or rename.
+local known_paths = {}
 refresh = function()
   local notes = loaded_notes()
+  local loaded = {}
   local title_loaded, sidecars = false, {}
   for _, buffer in ipairs(vim.api.nvim_list_bufs()) do
     if title_note(buffer) then title_loaded = true end
     local id, kind = sidecar_id(buffer)
     if id then sidecars[buffer] = { id = id, kind = kind } end
+    if vim.api.nvim_buf_is_loaded(buffer) then
+      local path = vim.api.nvim_buf_get_name(buffer)
+      if notes[buffer] or known_paths[buffer] == path or candidate(buffer) then loaded[buffer] = path end
+    end
   end
+  known_paths = loaded
   local registered
   -- Register potential owned sidecars even without a loaded main note. This
   -- permits backend inspection without trusting the marker's association.
-  if next(notes) or title_loaded or next(sidecars) then registered = registration_ready() else editors.update(false) end
+  if next(known_paths) or title_loaded then registered = registration_ready() else editors.update(false) end
   if registered then discover_sidecars(sidecars) end
   for buffer, token in pairs(discoveries) do
     if not registered or options.recap_on_stop == false or not notes[buffer] or not valid(token) then
@@ -821,6 +881,20 @@ refresh = function()
     timer:start(0, math.max(100, options.recap_refresh_ms or 1000), vim.schedule_wrap(function()
       if generation == epoch and timer == source then refresh(); poll() end
     end))
+  end
+end
+
+function M.position_template(buffer)
+  -- Only the untouched built-in template gets a starting cursor position.
+  -- Setup and custom/previously edited notes never move the user's cursor.
+  if vim.api.nvim_get_current_buf() ~= buffer or vim.bo[buffer].modified
+    or not vim.bo[buffer].endofline or not note_id(buffer) then return end
+  local content = vim.api.nvim_buf_get_lines(buffer, 0, -1, false)
+  if #content == 5 and content[1]:match("^<!%-%- trailmix: meeting %x+ %-%->$")
+    and content[2]:match("^# Meeting %d%d%d%d%-%d%d%-%d%d %d%d:%d%d:%d%d$")
+    and content[3] == "" and content[4] == "## Rough notes" and content[5] == ""
+    and vim.deep_equal(vim.api.nvim_win_get_cursor(0), { 1, 0 }) then
+    vim.api.nvim_win_set_cursor(0, { 5, 0 })
   end
 end
 
@@ -862,7 +936,15 @@ function M.setup(opts)
     end
     notify("swap recovery detected; automatic recap insertion is blocked for this note. Resolve recovery before using :TrailMixRecapRestore")
   end })
-  vim.api.nvim_create_autocmd("BufReadPost", { group = group, callback = function(event)
+  vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile" }, { group = group, callback = function(event)
+    -- Older registry modules can remain cached during a plugin reload.
+    if editors.loaded then editors.loaded() end
+    -- A synchronous edit can invalidate the marker before queue_refresh runs.
+    if candidate(event.buf) then
+      known_paths[event.buf] = vim.api.nvim_buf_get_name(event.buf)
+      registration_ready()
+    end
+    if event.event == "BufNewFile" then return end
     title_notes[event.buf] = nil -- A fresh load starts a new close/retry cycle.
     if title_sidecar_checks[event.buf] then kill(title_sidecar_checks[event.buf]); title_sidecar_checks[event.buf] = nil end
     title_note(event.buf)
@@ -870,20 +952,13 @@ function M.setup(opts)
       swap_buffers[event.buf] = true
       vim.b[event.buf].trailmix_recap_swap_pending = true
     end
-    -- Only the untouched built-in template gets a starting cursor position.
-    -- Setup and custom/previously edited notes never move the user's cursor.
-    if vim.api.nvim_get_current_buf() ~= event.buf or vim.bo[event.buf].modified
-      or not vim.bo[event.buf].endofline or not note_id(event.buf) then return end
-    local content = vim.api.nvim_buf_get_lines(event.buf, 0, -1, false)
-    if #content == 5 and content[1]:match("^<!%-%- trailmix: meeting %x+ %-%->$")
-      and content[2]:match("^# Meeting %d%d%d%d%-%d%d%-%d%d %d%d:%d%d:%d%d$")
-      and content[3] == "" and content[4] == "## Rough notes" and content[5] == ""
-      and vim.deep_equal(vim.api.nvim_win_get_cursor(0), { 1, 0 }) then
-      vim.api.nvim_win_set_cursor(0, { 5, 0 })
-    end
+    M.position_template(event.buf)
   end })
   vim.api.nvim_create_autocmd({ "BufUnload", "BufDelete", "BufWipeout", "BufFilePre" }, {
     group = group, callback = function(event)
+      -- BufDelete may only unlist a loaded dirty buffer. Refresh prunes it
+      -- on actual unload or a change of name.
+      if event.event ~= "BufDelete" then known_paths[event.buf] = nil end
       if event.event == "BufFilePre" then title_notes[event.buf] = nil
       else queue_title_close(event.buf) end
       if title_sidecar_checks[event.buf] then kill(title_sidecar_checks[event.buf]); title_sidecar_checks[event.buf] = nil end

@@ -155,7 +155,12 @@ func TestHistoricalCLI(t *testing.T) {
 	}
 	putCatalog(t, bin+"nvim", `#!/bin/sh
 case "$4" in
- *restore_saved*)
+ v:vim_did_enter*)
+   if [ -f "$HOME/substitute" ]; then
+     /bin/mv "$HOME/note.md" "$HOME/original" || exit 1
+     /bin/ln -s "$HOME/substitute" "$HOME/note.md" || exit 1
+   fi;;
+ *"'restore'"*)
    if [ -f "$HOME/change" ]; then
      "`+nvim+`" --server "$2" --remote-expr "setbufline(1, 6, 'Changed during restore')" >/dev/null 2>&1 || exit 1
    fi
@@ -180,6 +185,16 @@ case "$1:$2" in
  *) exit 1;;
 esac
 `)
+	// Replace the validated path during readiness, before any buffer load.
+	rpc(`execute('enew | bunload 1')`)
+	putCatalog(t, p.home+"/substitute", body)
+	refuse("open", "--meeting", n.ID)
+	if rpc("bufloaded(1)") != "0" || rpc("bufloaded('"+p.home+"/substitute')") != "0" {
+		t.Fatal("linked copy loaded")
+	}
+	catalogOK(t, os.Remove(n.Path))
+	catalogOK(t, os.Rename(p.home+"/original", n.Path))
+	catalogOK(t, os.Remove(p.home+"/substitute"))
 	var selected meetingNote
 	catalogOK(t, json.Unmarshal([]byte(must("open", "--meeting", n.ID)), &selected))
 	if selected.ID != n.ID || selected.Path != n.Path {
@@ -219,6 +234,145 @@ esac
 	if lines() != before {
 		t.Fatal("refusal edited buffer")
 	}
+	// A running editor may still have the old module cached after upgrade.
+	rpc(`luaeval('(function() _G.plugin=package.loaded["trailmix.recap"]; package.loaded["trailmix.recap"]={restore_saved=function() vim.g.legacy_called=1; return "applied" end}; return 1 end)()')`)
+	refuse("recap", "apply", n.ID)
+	if rpc("exists('g:legacy_called')") != "0" || lines() != before {
+		t.Fatal("legacy insertion path invoked")
+	}
+	rpc(`luaeval('(function() package.loaded["trailmix.recap"]=_G.plugin; return 1 end)()')`)
+	// OptionSet runs synchronously inside the undo boundary, after layout.
+	rpc(`luaeval('vim.api.nvim_create_autocmd("OptionSet", {pattern="undolevels", once=true, callback=function() vim.api.nvim_buf_set_lines(1, 5, 6, false, {"Changed at undo boundary"}) end})')`)
+	refuse("recap", "apply", n.ID)
+	if !strings.Contains(lines(), "Changed at undo boundary") || strings.Contains(lines(), "Saved only") {
+		t.Fatal(lines())
+	}
+	rpc(`setbufline(1,6,'Private text')`)
+	boundary := func(change string) {
+		t.Helper()
+		rpc(`luaeval('vim.api.nvim_create_autocmd("OptionSet", {pattern="undolevels", once=true, callback=function() ` + change + ` end})')`)
+		refuse("recap", "apply", n.ID)
+		if lines() != before || string(readTitleTest(t, n.Path)) != body {
+			t.Fatal("boundary refusal changed note")
+		}
+	}
+	// Registration published after both Go selections, during the undo boundary.
+	peerSocket := p.home + "/peer.sock"
+	peer := exec.Command(nvim, "--clean", "--headless", "-n", "-i", "NONE", "--listen", peerSocket, "--", n.Path)
+	peer.Dir, peer.Env = editor.Dir, editor.Env
+	catalogOK(t, peer.Start())
+	defer func() { peer.Process.Kill(); peer.Wait() }()
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		probe := exec.Command(nvim, "--server", peerSocket, "--remote-expr", "bufloaded(1)")
+		probe.Dir, probe.Env = peer.Dir, peer.Env
+		if out, err := probe.CombinedOutput(); err == nil && strings.TrimSpace(string(out)) == "1" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("peer not ready")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	peerName := fmt.Sprintf("/recap-editors/%d.json", peer.Process.Pid)
+	putCatalog(t, p.home+"/joining", fmt.Sprintf(`{"pid":%d,"socket":%q}`, peer.Process.Pid, peerSocket))
+	undoSeq := `luaeval('vim.api.nvim_buf_call(1,function() return vim.fn.undotree().seq_cur end)')`
+	seq := rpc(undoSeq)
+	boundary(`assert(vim.uv.fs_rename(vim.env.HOME.."/joining",vim.env.HOME.."` + peerName + `"))`)
+	if rpc(undoSeq) != seq {
+		t.Fatal("registration refusal changed undo")
+	}
+	// This time the record already exists. Only the peer's buffers change.
+	peerRPC := func(expr string) string {
+		t.Helper()
+		cmd := exec.Command(nvim, "--server", peerSocket, "--remote-expr", expr)
+		cmd.Dir, cmd.Env = peer.Dir, peer.Env
+		out, err := cmd.CombinedOutput()
+		catalogOK(t, err)
+		return strings.TrimSpace(string(out))
+	}
+	peerRPC("execute('hide enew | bunload 1')")
+	boundary(fmt.Sprintf(`vim.fn.system({%q,"--server",%q,"--remote-expr","bufload(1)"}); assert(vim.v.shell_error==0)`, nvim, peerSocket))
+	if peerRPC("bufloaded(1)") != "1" || rpc(undoSeq) != seq {
+		t.Fatal("peer transition missed or refusal changed undo")
+	}
+	catalogOK(t, os.Remove(p.home+peerName))
+	// Keep the plugin registered on an unrelated note. Load and unload
+	// the target before the final probe: only the generation changes.
+	putCatalog(t, p.home+"/anchor.md", "<!-- trailmix: meeting "+meeting.NewID()+" -->\n")
+	peerRPC("execute('bunload 1 | edit anchor.md')")
+	peerRPC(`luaeval('(function() vim.opt.runtimepath:prepend(vim.env.FIXTURE_ROOT); require("trailmix.recap").setup({recap_on_stop=false}); return 1 end)()')`)
+	generation := `luaeval('require("trailmix.recap_editors").generation')`
+	initial := peerRPC(generation)
+	record := string(readTitleTest(t, p.home+peerName))
+	boundary(fmt.Sprintf(`vim.fn.system({%q,"--server",%q,"--remote-expr","execute(''call bufload(1) | bunload 1'')"}); assert(vim.v.shell_error==0)`, nvim, peerSocket))
+	if peerRPC(generation) == initial || peerRPC("bufloaded(1)") != "0" || rpc(undoSeq) != seq || string(readTitleTest(t, p.home+peerName)) != record {
+		t.Fatal("transient peer load changed registration or undo")
+	}
+	aliasSocket := p.home + "/e-secondary.sock"
+	rpc("serverstart('" + aliasSocket + "')")
+	boundary(fmt.Sprintf(`vim.fn.serverstop(%q); vim.fn.system({%q,"--server",%q,"--remote-expr","serverstart(''%s'')"}); assert(vim.v.shell_error==0)`, aliasSocket, nvim, peerSocket, aliasSocket))
+	if peerRPC("index(serverlist(), '"+aliasSocket+"') >= 0") != "1" || rpc(undoSeq) != seq {
+		t.Fatal("alias rebind not observed or undo changed")
+	}
+	peerRPC("serverstop('" + aliasSocket + "')")
+	// Identical bytes must not override the historical no-link policy.
+	saved := string(readTitleTest(t, latest))
+	boundary(`assert(vim.uv.fs_link(vim.env.HOME.."/recordings/one/recaps/latest.json",vim.env.HOME.."/hardlink"))`)
+	if rpc(undoSeq) != seq || string(readTitleTest(t, p.home+"/hardlink")) != saved {
+		t.Fatal("hard link changed undo or saved result")
+	}
+	catalogOK(t, os.Remove(p.home+"/hardlink"))
+	boundary(`local root=vim.env.HOME.."/recordings/one/recaps"; assert(vim.uv.fs_rename(root,root.."-old"));assert(vim.uv.fs_symlink(root.."-old",root))`)
+	if rpc(undoSeq) != seq || string(readTitleTest(t, latest)) != saved {
+		t.Fatal("linked parent changed undo or saved result")
+	}
+	catalogOK(t, os.Remove(filepath.Dir(latest)))
+	catalogOK(t, os.Rename(filepath.Dir(latest)+"-old", filepath.Dir(latest)))
+	// Advance the plugin clock during the final file verification, not
+	// before entering the undo callback. No wall-clock sleeps or timeouts.
+	boundary(`_G.clock=vim.uv.gettimeofday; _G.hash=vim.fn.sha256; vim.fn.sha256=function(data) vim.uv.gettimeofday=function() return _G.clock()+10,0 end; vim.g.hashed=1; return _G.hash(data) end`)
+	if rpc("exists('g:hashed')") != "1" {
+		t.Fatal("clock never advanced")
+	}
+	rpc(`luaeval('(function() vim.fn.sha256=_G.hash; vim.uv.gettimeofday=_G.clock; return 1 end)()')`)
+	boundary(`vim.bo[1].readonly=true`)
+	if rpc("getbufvar(1,'&readonly')") != "1" {
+		t.Fatal("readonly hook not run")
+	}
+	rpc("setbufvar(1,'&readonly',0)")
+	boundary(`vim.bo[1].undolevels=-1`)
+	if rpc("getbufvar(1,'&undolevels')") != "-1" {
+		t.Fatal("undo hook not run")
+	}
+	rpc("setbufvar(1,'&undolevels',1000)")
+	catalogOK(t, os.Mkdir(p.home+"/old-swaps", 0700))
+	rpc(`luaeval('(function() vim.opt.directory={vim.env.HOME.."/old-swaps//"}; vim.o.updatecount=200; vim.bo[1].swapfile=true; vim.api.nvim_buf_call(1,function() vim.cmd("silent preserve") end); return 1 end)()')`)
+	swap := rpc("fnamemodify(swapname(1), ':p')")
+	if !strings.Contains(swap, "old-swaps") {
+		t.Fatal("unexpected swap location")
+	}
+	rpc(`execute('set directory=.')`)
+	late := strings.TrimSuffix(swap, "p") + "o"
+	boundary(`local swap=vim.fn.swapname(1); assert(vim.uv.fs_copyfile(swap,swap:sub(1,-2).."o"))`)
+	if string(readTitleTest(t, late)) != string(readTitleTest(t, swap)) {
+		t.Fatal("late recovery changed")
+	}
+	refuse("open", "--meeting", n.ID)
+	refuse("recap", "apply", n.ID)
+	recorded := p.home + "/previous-name.swp"
+	catalogOK(t, os.Rename(late, recorded))
+	rpc(`setbufvar(1,'trailmix_recap_original_swap','` + recorded + `')`)
+	refuse("open", "--meeting", n.ID)
+	refuse("recap", "apply", n.ID)
+	if string(readTitleTest(t, recorded)) != string(readTitleTest(t, swap)) {
+		t.Fatal("original swap changed")
+	}
+	catalogOK(t, os.Remove(recorded))
+	// A sidecar with a quoted meeting marker is not a second note.
+	sidecar := strings.TrimSuffix(n.Path, ".md") + ".answers.md"
+	putCatalog(t, sidecar, "<!-- trailmix: answers "+n.ID+" -->\n"+body)
+	catalogOK(t, os.Symlink(sidecar, p.home+"/alias.md"))
+	rpc(`luaeval('vim.fn.bufload(vim.fn.bufadd(vim.env.HOME.."/alias.md"))')`)
 	if out := must("recap", "apply", n.ID); !strings.Contains(out, `"applied":true`) {
 		t.Fatal(out)
 	}

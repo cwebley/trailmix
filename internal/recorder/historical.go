@@ -140,7 +140,7 @@ func openHistorical(p paths, id string) error {
 	}
 	// Share the existing nonblocking navigation guard with plain open and
 	// start. A separate historical lock would allow duplicate editor launches.
-	if err := navigate(p, nav.WithHistoricalChecks(), note); err != nil {
+	if err := navigate(p, nav.WithValidatedNote(current.Path), note); err != nil {
 		return fmt.Errorf("navigation_failed: retry open --meeting %s: %w", id, err)
 	}
 	return cliout.JSON(note, false)

@@ -20,8 +20,7 @@ import (
 )
 
 // tmuxWorkspace captures the invoking client before recorder startup. Each
-// operation takes the current Navigator so copies made by While and
-// WithHistoricalChecks use their own guard, deadline and editor checks.
+// operation takes the current Navigator so While copies use their own guard.
 type tmuxWorkspace struct {
 	terminal      []string // Launch command with placeholders.
 	focusMode     string   // aerospace, macos, or none.
@@ -224,6 +223,142 @@ func (w *tmuxWorkspace) selectTarget(n *Navigator, note Target, target string, c
 	return fmt.Errorf("terminal did not attach to %s; check terminal.command; terminal log: %s", note.Session, log.Name())
 }
 
+const historicalPanes = "#{session_name}\t#{session_id}:#{window_id}\t#{pane_id}\t#{@trailmix_meeting}\t#{@trailmix_note}\t#{pane_dead}\t#{pane_current_command}\t#{@trailmix_editor}\t#{pane_pid}"
+
+// The Neovim TUI may run the RPC server in a child of the pane process.
+// Only the backend can supply this containment evidence.
+func paneContains(table map[int]process, pane string, pid int) bool {
+	root, err := strconv.Atoi(pane)
+	if err != nil || root < 2 || pid < 2 {
+		return false
+	}
+	if _, ok := table[pid]; !ok {
+		return false
+	}
+	for _, parent := range ancestry(table, pid) {
+		if parent == root {
+			return true
+		}
+	}
+	return false
+}
+
+// Install after the user's config so a VimEnter dashboard can be
+// recognized even on retry. This is process-local, not durable launch state.
+const markStartScreen = "autocmd VimEnter * ++once if &buftype ==# 'nofile' && empty(bufname()) && !&modified | let g:trailmix_pending_screen = [getpid(), bufnr(), b:changedtick] | endif"
+
+// Both launch and rediscovery can wait on startup. Re-read the pane tags
+// and inventory after VimEnter, before loading or switching buffers.
+func (n *Navigator) confirmPane(note Target, window, pane, socket, pid string) error {
+	if n.canonical == "" {
+		canonical, err := filepath.EvalSymlinks(note.Path)
+		if err != nil {
+			return err
+		}
+		n.canonical = canonical
+	}
+	if err := n.waitEditor(socket); err != nil {
+		return err
+	}
+	panes, err := n.run(n.tmux, "-N", "list-panes", "-a", "-F", historicalPanes)
+	if err != nil {
+		return err
+	}
+	match, err := n.inspectPanes(note, panes, filepath.Base(n.nvim))
+	if errors.Is(err, errEditor) {
+		return err
+	}
+	if err != nil || match.socket != socket || match.pid != pid || match.window != window || match.pane != pane {
+		return errEditor
+	}
+	return n.showPinned(note, socket, match.editor)
+}
+
+// Even a clear response is useful only if the server still belongs to
+// the tagged pane. Otherwise that pane could be hiding a second copy.
+func (n *Navigator) paneInventory(note Target, required map[string]string) (RecapEditorState, error) {
+	state, err := n.inventory(note, false)
+	if err != nil || len(required) == 0 {
+		return state, err
+	}
+	table, err := processes()
+	if err != nil {
+		return state, err
+	}
+	for socket, root := range required {
+		if !paneContains(table, root, state.endpoints[socket]) {
+			return state, errEditor
+		}
+	}
+	return state, nil
+}
+
+// A registered copy alone is never a target.
+type paneMatch struct {
+	sessionExists             bool
+	window, pane, socket, pid string
+	editor                    RestoreTarget
+	required                  map[string]string
+}
+
+func (n *Navigator) parsePanes(note Target, panes, command string) (paneMatch, error) {
+	var match paneMatch
+	required := map[string]string{}
+	for _, line := range strings.Split(panes, "\n") {
+		if line == "" {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		if len(f) != 9 || (f[5] != "0" && f[5] != "1") {
+			return match, errEditor
+		}
+		match.sessionExists = match.sessionExists || f[0] == note.Session
+		if f[5] == "1" {
+			continue
+		}
+		if f[3] != "" || f[4] != "" || f[7] != "" {
+			if !managedSocket(n.home, f[7]) || required[f[7]] != "" || f[8] == "" {
+				return match, errEditor
+			}
+			required[f[7]] = f[8]
+		}
+		if f[3] != note.ID && f[4] != note.Path {
+			continue
+		}
+		if match.socket != "" || f[0] != note.Session || f[3] != note.ID || f[4] != note.Path || f[6] != command || f[7] == "" {
+			return match, errEditor
+		}
+		match.window, match.pane, match.socket, match.pid = f[1], f[2], f[7], f[8]
+	}
+	match.required = required
+	return match, nil
+}
+
+func (n *Navigator) inspectPanes(note Target, panes, command string) (paneMatch, error) {
+	match, err := n.parsePanes(note, panes, command)
+	if err != nil {
+		return match, err
+	}
+	state, err := n.paneInventory(note, match.required)
+	if errors.Is(err, errEditor) {
+		return match, err
+	}
+	if err != nil || state.Conflict || state.unsafe {
+		return match, errEditor
+	}
+	match.editor.evidence = state.editor.evidence
+	match.editor.peers = state.editor.peers
+	match.editor.pid = state.endpoints[match.socket]
+	if state.Loaded != 0 {
+		if state.endpoints[match.socket] != state.editor.pid {
+			return match, errEditor
+		}
+		match.editor = state.editor
+		match.editor.socket = match.socket
+	}
+	return match, nil
+}
+
 func (w *tmuxWorkspace) editor(n *Navigator, note Target) (string, error) {
 	// Rediscover by our pane tags every time. Numeric tmux IDs can be recycled
 	// after a server restart; titles and window names can change while editing.
@@ -234,30 +369,31 @@ func (w *tmuxWorkspace) editor(n *Navigator, note Target) (string, error) {
 	if err != nil {
 		text = ""
 	}
-	if n.historical {
-		if _, err := inspectHistorical(n.home, note, text, filepath.Base(n.nvim)); err != nil {
+	match, err := n.parsePanes(note, text, filepath.Base(n.nvim))
+	if err != nil {
+		return "", err
+	}
+	if match.socket != "" {
+		if err := n.confirmPane(note, match.window, match.pane, match.socket, match.pid); err != nil {
 			return "", err
 		}
+		if _, err := n.run(n.tmux, "select-pane", "-t", match.pane); err != nil {
+			return "", err
+		}
+		return match.window, nil
 	}
-	sessionExists := false
-	for _, line := range strings.Split(text, "\n") {
-		f := strings.Split(line, "\t")
-		if len(f) != 9 || f[0] != note.Session {
-			continue
-		}
-		sessionExists = true
-		if f[3] == note.ID && f[4] == note.Path && f[5] == "0" && f[6] == filepath.Base(n.nvim) {
-			if err := n.showNote(note, f[7], f[8]); err != nil {
-				return "", err
-			}
-			if _, err := n.run(n.tmux, "select-pane", "-t", f[2]); err != nil {
-				return "", err
-			}
-			return f[1], nil
-		}
+	state, err := n.paneInventory(note, match.required)
+	if errors.Is(err, errEditor) {
+		return "", err
+	}
+	if err != nil || state.Loaded != 0 || state.unsafe || state.Conflict {
+		return "", errEditor
+	}
+	if err := privateDirectory(n.home); err != nil {
+		return "", err
 	}
 	args := []string{"new-session", "-d", "-s", note.Session}
-	if sessionExists {
+	if match.sessionExists {
 		args = []string{"new-window", "-d", "-t", "=" + note.Session + ":"}
 	}
 	args = append(args, "-n", note.Window, "-c", filepath.Dir(note.Path), "-P", "-F", "#{session_id}:#{window_id}\t#{pane_id}")
@@ -275,7 +411,9 @@ func (w *tmuxWorkspace) editor(n *Navigator, note Target) (string, error) {
 		// Unset it to use ~/.config, also clearing stale tmux server values.
 		args = append(args, "-u", "XDG_CONFIG_HOME")
 	}
-	args = append(args, "TRAILMIX_CLI="+cli, "TRAILMIX_HOME="+n.home, n.nvim, "--listen", editorSocket, "--", note.Path)
+	// Load only after VimEnter so the shared recovery check runs before
+	// Neovim can prompt for or otherwise handle a leftover swap.
+	args = append(args, "TRAILMIX_CLI="+cli, "TRAILMIX_HOME="+n.home, n.nvim, "--listen", editorSocket, "-c", markStartScreen)
 	created, err := n.run(n.tmux, args...)
 	if err != nil {
 		return "", err
@@ -299,7 +437,7 @@ func (w *tmuxWorkspace) editor(n *Navigator, note Target) (string, error) {
 		}
 		parts := strings.Split(command, "\t")
 		if len(parts) == 3 && parts[0] == filepath.Base(n.nvim) && parts[1] == "0" {
-			if err := n.showNote(note, editorSocket, parts[2]); err != nil {
+			if err := n.confirmPane(note, f[0], f[1], editorSocket, parts[2]); err != nil {
 				return "", err
 			}
 			break

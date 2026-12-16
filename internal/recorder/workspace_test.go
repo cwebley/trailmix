@@ -324,6 +324,16 @@ func TestMeetingWorkspaceIntegration(t *testing.T) {
 	past.Session = "trailmix-2001-02-03"
 	encoded, _ := json.Marshal(past)
 	write(filepath.Join(p.home, "latest-meeting.json"), string(encoded), 0600)
+	// A rewritten session hint must not launch a second editing copy.
+	if out, err := run("open"); err == nil || !strings.Contains(string(out), "editor_conflict") || strings.Count(panes(), second.MeetingID) != 1 {
+		t.Fatalf("conflicting daily session: %s %v", out, err)
+	}
+	if err := exec.Command(tmux, "-S", socket, "switch-client", "-t", "unrelated").Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command(tmux, "-S", socket, "kill-session", "-t", "="+second.Note.Session).Run(); err != nil {
+		t.Fatal(err)
+	}
 	require("open")
 	if data, err := exec.Command(tmux, "-S", socket, "has-session", "-t", "=trailmix-2001-02-03").CombinedOutput(); err != nil {
 		t.Fatalf("original date ignored: %v %s", err, data)

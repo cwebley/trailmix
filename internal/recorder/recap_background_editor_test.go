@@ -1,7 +1,9 @@
 package recorder
 
 import (
+	"context"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -62,7 +64,29 @@ func TestBackgroundRecapEditorPickup(t *testing.T) {
 	t.Setenv("TRAILMIX_CLI", cli)
 	t.Setenv("TRAILMIX_TEST_NOTE", note.Path)
 	script, _ := filepath.Abs("../../tests/nvim/recap_background_cli.lua")
-	cmd := exec.Command(nvim, "--headless", "-u", "NONE", "--noplugin", "-n", "-i", "NONE", "-l", script)
+	peerSocket := filepath.Join(p.home, "e-background.sock")
+	peer := exec.Command(nvim, "--clean", "--headless", "-n", "-i", "NONE", "--listen", peerSocket)
+	peer.Dir = p.home
+	peer.Env = []string{"HOME=" + p.home, "PATH=/usr/bin:/bin"}
+	if err := peer.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { peer.Process.Kill(); peer.Wait() }()
+	for until := time.Now().Add(3 * time.Second); ; {
+		if _, err := os.Stat(peerSocket); err == nil {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("peer not ready")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Setenv("TRAILMIX_TEST_PEER", peerSocket)
+	t.Setenv("TRAILMIX_TEST_SCRIPT", script)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	// OptionSet is suppressed during startup, so run after VimEnter.
+	cmd := exec.CommandContext(ctx, nvim, "--headless", "-u", "NONE", "--noplugin", "-n", "-i", "NONE", "-c", `lua vim.schedule(function() local ok,err=pcall(dofile,vim.env.TRAILMIX_TEST_SCRIPT); if not ok then print(err); vim.cmd("cquit") end end)`)
 	cmd.Dir = "../.."
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("background editor pickup: %v %s", err, out)

@@ -239,6 +239,9 @@ func TestStopDuringNavigation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			stage, targeted := strings.CutPrefix(name, "targeted-")
 			p, run := startFixture(t)
+			listener, err := net.Listen("unix", p.home+"/fixture.sock")
+			catalogOK(t, err)
+			defer listener.Close()
 			script := func(name, body string) {
 				t.Helper()
 				catalogOK(t, os.WriteFile(p.home+"/bin/"+name, []byte(`#!/bin/sh
@@ -252,14 +255,20 @@ hold() {
 			}
 			script("tmux", `case "$1 $2" in
  '-N list-clients') printf 'fixture\t%s\t1\t0\t0\tfixture\n' "$PPID";;
- '-N list-panes') hold tmux;;
- new-session*) echo new >> "$HOME/actions"; printf 'target\t%%1\n';;
+ '-N list-panes') hold tmux
+ if [ -f "$HOME/@trailmix_meeting" ]; then
+ printf '%s\ttarget\t%%1\t%s\t%s\t0\tnvim\t%s\t%s\n' "$(/bin/cat "$HOME/session")" "$(/bin/cat "$HOME/@trailmix_meeting")" "$(/bin/cat "$HOME/@trailmix_note")" "$(/bin/cat "$HOME/@trailmix_editor")" "$PPID"
+ fi;;
+ 'set-option -p') echo "$6" > "$HOME/$5";;
+ new-session*) echo "$4" > "$HOME/session"; while [ "$1" != --listen ]; do shift || exit 1; done
+ /bin/mv "$HOME/fixture.sock" "$2" || exit 1
+ echo new >> "$HOME/actions"; printf 'target\t%%1\n';;
  display-message*) printf 'nvim\t0\t%s\n' "$PPID";;
  switch-client*) echo switch >> "$HOME/actions";;
 esac`)
 			script("nvim", `case "$4" in
- v:vim_did_enter) hold editor;echo 1;;
- 'getpid()') echo "$PPID";;
+ v:vim_did_enter*) hold editor;echo 1;;
+ *"'inspect'"*) printf '{"pid":%s,"related":false,"unsafe":false,"matches":[],"swaps":[]}' "$PPID";;
  *) echo show >> "$HOME/actions";echo ok;;
 esac`)
 			script("aerospace", `if [ "$1" = list-windows ];then hold focus;printf '[{"window-id":1,"app-pid":%s}]\n' "$PPID";else echo focus >> "$HOME/actions";fi`)

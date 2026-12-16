@@ -1,16 +1,23 @@
 package navigation
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // RecapEditorState describes known editor copies without changing any buffer.
@@ -18,11 +25,13 @@ import (
 // Arbitrary external editors cannot be discovered reliably. Recap generation
 // never writes the main note. Automatic naming also uses CheckTitleSafety.
 type RecapEditorState struct {
-	editor   RestoreTarget
-	Notes    *string
-	Loaded   int
-	Conflict bool
-	Reason   string
+	endpoints       map[string]int
+	related, unsafe bool
+	editor          RestoreTarget
+	Notes           *string
+	Loaded          int
+	Conflict        bool
+	Reason          string
 	// SwapPaths includes current and known recovery files for the main note,
 	// its sidecars, and copies with the same meeting identity.
 	SwapPaths []string
@@ -33,141 +42,201 @@ type recapEditorRegistration struct {
 	Socket string `json:"socket"`
 }
 
+func readRegistration(path string) ([]byte, error) {
+	const limit = 65536
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, errEditor
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || len(data) > limit {
+		return nil, errEditor
+	}
+	return data, nil
+}
+
 // recapEditorSockets returns managed and registered endpoints. A nonzero PID
 // makes the endpoint required and lets callers verify its process identity.
-func recapEditorSockets(home string) (map[string]int, error) {
+func recapEditorSockets(home string) (map[string]int, string, error) {
 	sockets := map[string]int{}
+	// Pin names and registration bytes (including stale records) so the
+	// restore callback can detect changes without querying peer editors.
+	var evidence []string
 	// Enumerate literal directories: TRAILMIX_HOME may itself contain glob
 	// characters, which must not broaden or hide editor discovery.
 	entries, err := os.ReadDir(home)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, "", err
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() && strings.HasPrefix(entry.Name(), "e-") && strings.HasSuffix(entry.Name(), ".sock") {
 			sockets[filepath.Join(home, entry.Name())] = 0
+			evidence = append(evidence, entry.Name())
 		}
 	}
 	root := filepath.Join(home, "recap-editors")
+	if info, err := os.Lstat(root); err == nil && !info.IsDir() {
+		return nil, "", errEditor
+	}
 	registrations, err := os.ReadDir(root)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, "", err
 	}
 	for _, entry := range registrations {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
 		path := filepath.Join(root, entry.Name())
-		data, err := os.ReadFile(path)
+		data, err := readRegistration(path)
 		if err != nil {
-			return nil, fmt.Errorf("read editor registration: %w", err)
+			return nil, "", fmt.Errorf("read editor registration: %w", err)
 		}
+		evidence = append(evidence, fmt.Sprintf("%s:%x", entry.Name(), sha256.Sum256(data)))
 		var editor recapEditorRegistration
 		if json.Unmarshal(data, &editor) != nil || editor.PID < 2 || !filepath.IsAbs(editor.Socket) || filepath.Base(path) != strconv.Itoa(editor.PID)+".json" {
-			return nil, fmt.Errorf("invalid recap editor registration: %s", path)
+			return nil, "", fmt.Errorf("invalid recap editor registration: %s", path)
 		}
 		if err := syscall.Kill(editor.PID, 0); errors.Is(err, syscall.ESRCH) {
 			continue // A crashed editor can leave a registration behind.
 		} else if err != nil {
-			return nil, fmt.Errorf("inspect registered editor: %w", err)
+			return nil, "", fmt.Errorf("inspect registered editor: %w", err)
+		}
+		if other := sockets[editor.Socket]; other != 0 && other != editor.PID {
+			return nil, "", errEditor
 		}
 		sockets[editor.Socket] = editor.PID
 	}
-	return sockets, nil
+	slices.Sort(evidence)
+	return sockets, fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(evidence, "\n")))), nil
 }
 
 func RecapEditors(home string, note Target) (RecapEditorState, error) {
+	return (&Navigator{home: home}).inventory(note, true)
+}
+
+// Match libuv's numeric stat representation, including on 64-bit inodes.
+func listenerIdentity(socket string) (string, error) {
+	var stat unix.Stat_t
+	if err := unix.Lstat(socket, &stat); err != nil {
+		return "", err
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFSOCK || stat.Uid != uint32(os.Geteuid()) {
+		return "", errEditor
+	}
+	return fmt.Sprintf("%.0f:%.0f:%d:%d", float64(stat.Dev), float64(stat.Ino), stat.Ctim.Sec, stat.Ctim.Nsec), nil
+}
+
+type peerPin struct {
+	Identity   string `json:"identity"`
+	PID        int    `json:"pid"`
+	Generation int    `json:"generation"`
+}
+
+type editorInventory struct {
+	Generation      int `json:"generation"`
+	Related, Unsafe *bool
+	PID             int      `json:"pid"`
+	Swaps           []string `json:"swaps"`
+	Matches         []struct {
+		Buffer, Tick int
+		Associated   bool   `json:"associated"`
+		Notes        string `json:"notes"`
+		Reason       string `json:"reason"`
+	} `json:"matches"`
+}
+
+func (n *Navigator) inventory(note Target, snapshot bool) (RecapEditorState, error) {
 	var state RecapEditorState
 	if !filepath.IsAbs(note.Path) || note.ID == "" {
 		return state, errors.New("invalid meeting editor association")
 	}
-	sockets, err := recapEditorSockets(home)
+	sockets, evidence, err := recapEditorSockets(n.home)
 	if err != nil {
 		return state, err
 	}
-	if len(sockets) == 0 {
-		return state, nil
+	state.editor.evidence = evidence
+	state.endpoints = map[string]int{}
+	nvim := n.nvim
+	if len(sockets) > 0 && nvim == "" {
+		nvim, err = executable("nvim")
 	}
-	nvim, err := executable("nvim")
 	if err != nil {
 		return state, err
 	}
-	seen := map[int]bool{}
-	for socket, expectedPID := range sockets {
+	seen := map[int]editorInventory{}
+	peers := map[string]peerPin{}
+	// Compare two bounded observations for mutation. Reverse the order so
+	// that an early clear reply is rechecked after slower peers respond.
+	order := slices.Sorted(maps.Keys(sockets))
+	if !snapshot && len(order) > 1 {
+		reverse := slices.Clone(order)
+		slices.Reverse(reverse)
+		order = append(order, reverse...)
+	}
+	for _, socket := range order {
+		expectedPID := sockets[socket]
+		if previous := state.endpoints[socket]; previous != 0 {
+			expectedPID = previous
+		}
+		// An optional editor can exit after discovery, before either stat.
+		optional := snapshot && expectedPID == 0
+		if err := checkSocket(socket); err != nil {
+			if optional && errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return state, err
+		}
+		identity, err := listenerIdentity(socket)
+		if err != nil {
+			if optional && errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return state, err
+		}
 		connection, err := net.DialTimeout("unix", socket, 150*time.Millisecond)
 		if err != nil {
-			if expectedPID == 0 && (errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist)) {
+			// A stale, unregistered socket can be ignored for a read-only
+			// snapshot, but cannot establish closure for an open or rename.
+			if optional && (errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist)) {
 				continue
+			}
+			if errors.Is(err, syscall.ECONNREFUSED) {
+				return state, fmt.Errorf("%w; cannot reach editor socket %q; retry after startup or remove the stale socket only after confirming its editor has exited", errEditor, socket)
 			}
 			return state, fmt.Errorf("cannot inspect editor %s: %w", socket, err)
 		}
 		connection.Close()
-		quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-		code := `(function()
-  local matches, swaps = {}, {}
-  local marker = "<!-- trailmix: meeting " .. _A[2] .. " -->"
-  local canonical = function(path) return vim.uv.fs_realpath(path) or path end
-  local want = canonical(_A[1])
-  local base = _A[1]:gsub("%.[^./]+$", "")
-  local paths = { [want] = true, [canonical(base .. ".answers.md")] = true, [canonical(base .. ".transcript.md")] = true }
-  local add_swap = function(path) if type(path) == "string" and path ~= "" then swaps[#swaps + 1] = vim.fn.fnamemodify(path, ":p") end end
-  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-    local path = vim.api.nvim_buf_get_name(buf)
-    if vim.api.nvim_buf_is_loaded(buf) then
-      local related = paths[canonical(path)]
-      if not related then
-        for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
-          if line:find(marker, 1, true) then related = true; break end
-        end
-      end
-      if related then
-        local ok, swap = pcall(vim.fn.swapname, buf)
-        if ok then add_swap(swap) end
-        add_swap(vim.b[buf].trailmix_recap_original_swap)
-      end
-    end
-    if vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].buftype == "" and not vim.b[buf].trailmix_kind
-      and not path:match("%.answers%.md$") and not path:match("%.transcript%.md$") then
-      local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-      local found, identities = 0, 0
-      for _, line in ipairs(lines) do
-        for _ in line:gmatch("<!%-%- trailmix: meeting ") do identities = identities + 1 end
-        if line:find(marker, 1, true) then found = found + 1 end
-      end
-      if canonical(path) == want or found > 0 then
-        matches[#matches + 1] = {
-          buffer = buf, tick = vim.api.nvim_buf_get_changedtick(buf),
-          associated = canonical(path) == want and found == 1 and identities == 1 and not vim.b[buf].trailmix_recap_swap_pending,
-          reason = vim.b[buf].trailmix_recap_swap_pending and "meeting note has unresolved swap recovery" or nil,
-          notes = table.concat(lines, "\n") .. (vim.bo[buf].endofline and "\n" or ""),
-        }
-      end
-    end
-  end
-  return vim.json.encode({pid = vim.fn.getpid(), matches = matches, swaps = swaps})
-end)()`
-		expression := "luaeval(" + quote(code) + ", [" + quote(note.Path) + ", " + quote(note.ID) + "])"
-		out, err := run(nvim, "--server", socket, "--remote-expr", expression)
+		action := "inspect"
+		if snapshot {
+			action = "snapshot"
+		}
+		out, err := n.run(nvim, "--server", socket, "--remote-expr", editorExpr(note, action, expectedPID, 0, ""))
 		if err != nil {
-			return state, fmt.Errorf("inspect recap editor: %w", err)
+			return state, errors.New("cannot inspect editor")
 		}
-		var response struct {
-			PID     int      `json:"pid"`
-			Swaps   []string `json:"swaps"`
-			Matches []struct {
-				Buffer, Tick int
-				Associated   bool   `json:"associated"`
-				Notes        string `json:"notes"`
-				Reason       string `json:"reason"`
-			} `json:"matches"`
-		}
-		if json.Unmarshal([]byte(out), &response) != nil || response.PID < 2 || (expectedPID != 0 && response.PID != expectedPID) {
+		var response editorInventory
+		if json.Unmarshal([]byte(out), &response) != nil || response.PID < 2 || response.Related == nil || response.Unsafe == nil || response.Matches == nil || response.Swaps == nil || (expectedPID != 0 && response.PID != expectedPID) {
 			return state, errors.New("recap editor identity changed or returned invalid state")
 		}
-		if seen[response.PID] {
+		if old, ok := peers[socket]; ok && old.Identity != identity {
+			return state, errEditor
+		}
+		peers[socket] = peerPin{identity, response.PID, response.Generation}
+		state.endpoints[socket] = response.PID
+		state.related = state.related || *response.Related
+		state.unsafe = state.unsafe || *response.Unsafe
+		if first, ok := seen[response.PID]; ok {
+			if !reflect.DeepEqual(first, response) {
+				return state, errEditor
+			}
 			continue
 		}
-		seen[response.PID] = true
+		seen[response.PID] = response
 		for _, path := range response.Swaps {
 			if !filepath.IsAbs(path) {
 				return state, errors.New("editor returned a non-absolute swap path")
@@ -182,10 +251,30 @@ end)()`
 					state.Reason = match.Reason
 				}
 			} else {
-				state.editor = RestoreTarget{socket, response.PID, match.Buffer, match.Tick}
-				text := match.Notes
-				state.Notes = &text
+				state.editor = RestoreTarget{socket: socket, pid: response.PID, buffer: match.Buffer, tick: match.Tick, evidence: evidence}
+				if snapshot {
+					state.Notes = &match.Notes
+				}
 			}
+		}
+	}
+	if !snapshot {
+		// Registration can change while an earlier editor services RPC.
+		// Never authorize a mutation from an incomplete round.
+		for socket, peer := range peers {
+			if identity, err := listenerIdentity(socket); err != nil || identity != peer.Identity {
+				return state, errEditor
+			}
+		}
+		// Keep RestoreTarget comparable across both selection passes.
+		data, err := json.Marshal(peers)
+		if err != nil {
+			return state, err
+		}
+		state.editor.peers = string(data)
+		after, again, err := recapEditorSockets(n.home)
+		if err != nil || evidence != again || !maps.Equal(sockets, after) {
+			return state, errEditor
 		}
 	}
 	if state.Loaded > 1 {
