@@ -427,5 +427,9 @@ func navigationError(p paths, note meetingNote, live *writerIdentity, err error)
 			state = "capture remains recording"
 		}
 	}
+	var selection *rexSelectionError
+	if errors.As(err, &selection) {
+		return fmt.Errorf("%s; %w", state, err)
+	}
 	return fmt.Errorf("%s; navigation failed: %w; note: %s; retry with trailmix open --meeting %s", state, err, note.Path, note.ID)
 }

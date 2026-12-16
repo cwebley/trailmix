@@ -57,7 +57,10 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix usage --since 30d [--json]   Filter by local meeting date, not attempt date
   trailmix title --meeting ID TITLE      Rename a stopped meeting's note and sidecars
   trailmix title --meeting ID --pending  Retry a saved automatic title without generating
-  trailmix config [show | set KEY VALUE]  Configure notes, microphone, recap, and transcription.backend
+  trailmix config [show | set KEY VALUE]  Configure notes, workspace, microphone, recap, and transcription.backend
+    workspace.backend tmux|rex          Default tmux. Rex needs a running local 1.0.1 server and Neovim.
+    workspace.rex_socket PATH           Absolute override; use '' for the standard socket.
+                                        Rex Record creates no tab. Open prints manual directions.
   trailmix status                       Show active or last recording as JSON
   trailmix status --tmux                Short recording label for a tmux status line
   trailmix status --brief --json        Read observer state without repair or history

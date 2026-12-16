@@ -40,6 +40,8 @@ func newRexLab(t *testing.T) *rexLab {
 	}
 	p := testPaths(t)
 	t.Setenv("HOME", p.home)
+	t.Setenv("XDG_CONFIG_HOME", p.home+"/config root")
+	t.Setenv("SYNTHETIC_SECRET", "never-forward")
 	t.Setenv("NVIM_LOG_FILE", p.home+"/nvim.log")
 	t.Setenv("LANG", "en_US.UTF-8")
 	for _, k := range []string{"XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"} {
@@ -59,7 +61,7 @@ func newRexLab(t *testing.T) *rexLab {
 	t.Cleanup(func() { l.Close() })
 	info, err := os.Lstat(endpoint)
 	catalogOK(t, err)
-	f.x = rexNative{rexCLI: rexCLI{binary: p.home + "/fake-rex", endpoint: endpoint, listener: info, localRevision31: func() bool { return f.fault != "remote" }, run: f.call}, nvim: nvim, process: rexLocalProcess, witness: func(a rexAttempt) rexWitness {
+	f.x = rexNative{rexCLI: rexCLI{binary: p.home + "/fake-rex", endpoint: endpoint, listener: info, instance: "original", host: "local", serverPID: 1234, localRevision31: func() bool { return f.fault != "remote" }, run: f.call}, nvim: nvim, process: rexLocalProcess, witness: func(a rexAttempt) rexWitness {
 		if f.fault == "lost proof" {
 			return rexWitness{}
 		}
@@ -110,6 +112,24 @@ func (f *rexLab) call(cmd *exec.Cmd) error {
 		}
 		return write(map[string]any{"rex_version": "1.0.1", "api_revision": rev})
 	}
+	if slices.Equal(args, []string{"server", "status", "--json"}) {
+		status := map[string]any{"rex_version": "1.0.1", "api_revision": 31, "endpoint": cmd.Args[2], "instance_id": "original", "host_id": "local", "pid": 1234}
+		switch f.fault {
+		case "server version":
+			status["rex_version"] = "1.0.0"
+		case "server revision":
+			status["api_revision"] = 30
+		case "restart":
+			status["instance_id"] = "replacement"
+		case "server pid":
+			status["pid"] = 1235
+		case "server host":
+			status["host_id"] = "remote"
+		case "endpoint":
+			status["endpoint"] = "unix:///other"
+		}
+		return write(status)
+	}
 	if args[0] == "new" || args[0] == "window" {
 		return f.launch(args, write)
 	}
@@ -128,19 +148,39 @@ func (f *rexLab) call(cmd *exec.Cmd) error {
 				}
 			}
 			return write(map[string]any{"session_id": o.Session, "active_window_id": f.active[o.Session], "windows": windows})
-		case slices.Equal(args, []string{"block", "inspect", "-s", o.Session, o.Block, "--json"}):
+		case slices.Equal(args, []string{"block", "ls", "-s", o.Session, "-w", o.Window, "--json"}):
 			if f.fault == "moved" {
 				o.Window = labID("window", 555)
 			}
 			if f.fault == "recycled block" {
 				o.Block = labID("block", 555)
 			}
-			return write(map[string]any{"block": map[string]string{"block_id": o.Block, "session_id": o.Session, "window_id": o.Window, "kind": "terminal"}})
+			block := map[string]string{"block_id": o.Block, "window_id": o.Window, "host_id": "local", "creator_name": "com.superlogical.terminal", "placement": "placed", "flavor": "com.superlogical.terminal.shell"}
+			blocks := []map[string]string{block}
+			switch f.fault {
+			case "duplicate":
+				blocks = append(blocks, block)
+			case "unplaced":
+				block["placement"] = "unplaced"
+			case "foreign":
+				block["host_id"] = "foreign"
+			case "plugin":
+				block["creator_name"] = "other"
+			case "wrong flavor":
+				block["flavor"] = "other"
+			}
+			return write(map[string]any{"blocks": blocks})
 		case slices.Equal(args, []string{"block", "call", "-s", o.Session, "-b", o.Block, "process"}):
 			if f.fault == "shell" {
 				o.Terminal.PID++
 			}
-			return write(map[string]any{"running": true, "pid": o.Terminal.PID})
+			if f.fault == "flat pid" {
+				return write(map[string]any{"running": true, "pid": o.Terminal.PID})
+			}
+			if f.fault == "no child" {
+				return write(map[string]any{"child": nil, "foreground": map[string]int{"pid": o.Terminal.PID}})
+			}
+			return write(map[string]any{"child": map[string]int{"pid": o.Terminal.PID}})
 		}
 	}
 	t.Fatalf("unexpected Rex operation: %q", args)
@@ -151,10 +191,18 @@ func labID(kind string, i int) string {
 }
 func (f *rexLab) launch(args []string, write func(any) error) error {
 	t := f.t
-	id := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(args[len(args)-1]), "note ' $ "), ".md")
-	n, err := readMeeting(f.p, id)
+	var r rexRecord
+	files, err := filepath.Glob(f.p.home + "/rex-*.json")
 	catalogOK(t, err)
-	r := f.record(n)
+	for _, path := range files {
+		var data struct{ Record rexRecord }
+		catalogOK(t, json.Unmarshal(rexBytes(t, path), &data))
+		if data.Record.RPC == args[len(args)-3] {
+			r = data.Record
+		}
+	}
+	n, err := readMeeting(f.p, r.ID)
+	catalogOK(t, err)
 	if r.State != "pending" || f.children[r.RPC] != nil {
 		t.Fatal("missing reservation or duplicate dispatch")
 	}
@@ -179,13 +227,17 @@ func (f *rexLab) launch(args []string, write func(any) error) error {
 			f.view = sid
 		}
 	}
-	want := append(prefix, "--shell=none", "-c", filepath.Dir(n.Path), "--json", "--", f.x.nvim, "--listen", r.RPC, "--", n.Path)
-	if !slices.Equal(args, want) {
+	cli, err := os.Executable()
+	catalogOK(t, err)
+	want := append(prefix, "--shell=none", "-c", filepath.Dir(n.Path), "--json", "--", "/usr/bin/env", "XDG_CONFIG_HOME="+os.Getenv("XDG_CONFIG_HOME"), "TRAILMIX_CLI="+cli, "TRAILMIX_HOME="+f.p.home, f.x.nvim, "--listen", r.RPC, "-c")
+	if !slices.Equal(args[:len(args)-1], want) || !strings.HasPrefix(args[len(args)-1], "autocmd VimEnter ") {
 		t.Fatalf("wrong launch: %q", args)
 	}
-	child := exec.Command(f.x.nvim, append([]string{"--clean", "--headless", "-n", "-i", "NONE"}, args[len(args)-4:]...)...)
+	start := append([]string{}, args[len(prefix)+6:len(args)-4]...)
+	start = append(start, "--clean", "--headless", "-n", "-i", "NONE")
+	child := exec.Command("/usr/bin/env", append(start, args[len(args)-4:]...)...)
 	child.Dir = f.p.home
-	child.Env = []string{"HOME=" + f.p.home, "TRAILMIX_HOME=" + f.p.home, "LANG=en_US.UTF-8", "PATH=" + f.p.home}
+	child.Env = []string{"HOME=" + f.p.home, "LANG=en_US.UTF-8", "PATH=" + f.p.home}
 	catalogOK(t, child.Start())
 	f.children[r.RPC] = child
 	t.Cleanup(func() {
@@ -222,6 +274,43 @@ func (f *rexLab) lua(r rexRecord, code string) {
 }
 func (f *rexLab) open(n meetingNote, explicit bool) error {
 	return (workspacePlan{rexPreferred: true}).navigate(f.p, n, explicit, true, nil)
+}
+
+func TestNativeRexStartArgs(t *testing.T) {
+	f := newRexLab(t)
+	n := f.note("2026-01-01")
+	t.Setenv("XDG_CONFIG_HOME", "relative")
+	if f.open(n, true) == nil || f.created != 0 || f.record(n).State != "closed" {
+		t.Fatal("dispatched relative config")
+	}
+	t.Setenv("XDG_CONFIG_HOME", "")
+	m := f.x.editor(f.record(n).rexAttempt)
+	args, err := m.StartArgs()
+	catalogOK(t, err)
+	cli, err := os.Executable()
+	catalogOK(t, err)
+	if !slices.Equal(args[:6], []string{"/usr/bin/env", "-u", "XDG_CONFIG_HOME", "TRAILMIX_CLI=" + cli, "TRAILMIX_HOME=" + f.p.home, f.x.nvim}) {
+		t.Fatal(args)
+	}
+	for _, m.Nvim = range []string{"/opt/a=b/nvim", "/opt/a\nb/nvim"} {
+		if _, err := m.StartArgs(); err == nil {
+			t.Fatal("unsafe executable")
+		}
+	}
+}
+
+func TestNativeRexInitialSwap(t *testing.T) {
+	f := newRexLab(t)
+	n := f.note("2026-01-01")
+	swap := filepath.Join(filepath.Dir(n.Path), "."+filepath.Base(n.Path)+".swp")
+	catalogOK(t, os.WriteFile(swap, []byte("recovery"), 0600))
+	if f.open(n, true) == nil || f.record(n).State != "pending" {
+		t.Fatal("accepted unresolved swap")
+	}
+	f.lua(f.record(n), `assert(a.nvim_buf_get_name(0)=="")`)
+	if f.open(n, true) == nil || f.created != 1 || string(rexBytes(t, swap)) != "recovery" {
+		t.Fatal("retried or changed swap")
+	}
 }
 
 func TestNativeRexDaily(t *testing.T) {
@@ -294,7 +383,7 @@ func TestNativeRexFocusNegativeControl(t *testing.T) {
 func TestNativeRexReconcile(t *testing.T) {
 	f := newRexLab(t)
 	a, b := f.note("2021-01-01"), f.note("2021-01-01")
-	for _, fault := range []string{"version", "remote", "offline"} {
+	for _, fault := range []string{"version", "remote", "offline", "server version", "server revision", "restart", "server pid", "server host", "endpoint"} {
 		f.fault = fault
 		if err := f.open(a, true); err == nil || !strings.Contains(err.Error(), "start the original local Rex") || f.created != 0 {
 			t.Fatal(fault, err)
@@ -309,6 +398,9 @@ func TestNativeRexReconcile(t *testing.T) {
 		t.Fatal(r.State)
 	}
 	catalogOK(t, f.x.editor(r.rexAttempt).Wait(func() bool { return true }))
+	f.lua(r, `assert(a.nvim_buf_get_name(0)=="" and vim.env.TRAILMIX_HOME==vim.env.HOME and vim.env.TRAILMIX_CLI and vim.env.XDG_CONFIG_HOME==vim.env.HOME.."/config root" and not vim.env.SYNTHETIC_SECRET)`)
+	// Only the simulated witness can recover this manually loaded fixture.
+	f.lua(r, `vim.cmd("edit "..vim.fn.fnameescape("`+a.Path+`"))`)
 	f.fault = "lost proof"
 	if f.open(a, true) == nil || f.open(b, true) == nil || f.created != 1 {
 		t.Fatal("blind redispatch")
@@ -317,7 +409,7 @@ func TestNativeRexReconcile(t *testing.T) {
 	catalogOK(t, f.open(a, true))
 	r = f.record(a)
 	f.lua(r, `vim.cmd("hide enew");_G.other=a.nvim_get_current_buf()`)
-	for _, fault := range []string{"moved", "recycled block", "shell", "offline", "malformed", "lost proof"} {
+	for _, fault := range []string{"moved", "recycled block", "duplicate", "foreign", "unplaced", "plugin", "wrong flavor", "shell", "flat pid", "no child", "restart", "offline", "malformed", "lost proof"} {
 		f.fault = fault
 		if f.open(a, true) == nil || f.created != 1 {
 			t.Fatal(fault)
@@ -376,6 +468,25 @@ func TestNativeRexConcurrentDay(t *testing.T) {
 	}
 }
 
+func TestNativeRexRestartDuringDispatch(t *testing.T) {
+	f := newRexLab(t)
+	n := f.note("2023-01-01")
+	f.x.run = func(cmd *exec.Cmd) error {
+		err := f.call(cmd)
+		if cmd.Args[5] == "new" {
+			f.fault = "restart"
+		}
+		return err
+	}
+	f.connect()
+	if f.open(n, true) == nil || f.record(n).State != "pending" {
+		t.Fatal("trusted creation across a restart")
+	}
+	if f.open(n, true) == nil || f.created != 1 || f.record(n).State != "pending" {
+		t.Fatal("reused or repeated uncertain launch")
+	}
+}
+
 func TestNativeRexLastClose(t *testing.T) {
 	f := newRexLab(t)
 	a, b := f.note("2023-02-01"), f.note("2023-02-01")
@@ -410,7 +521,7 @@ func TestNativeRexCLI(t *testing.T) {
 	catalogOK(t, c.version()) // round-trip the escaped endpoint through the fake parser
 	c.run = (*exec.Cmd).Run
 	script := func(body string) { catalogOK(t, os.WriteFile(c.binary, []byte("#!/bin/sh\n"+body+"\n"), 0700)) }
-	script(`printf '{"rex_version":"1.0.1","api_revision":31}'`)
+	script(`printf '%s' '{"rex_version":"1.0.1","api_revision":31,"instance_id":"original","host_id":"local","pid":1234,"endpoint":"'` + c.address() + `'"}'`)
 	catalogOK(t, c.version())
 	script(`printf '{"rex_version":"1.0.1","api_revision":31}'; printf '%70000s' ''`)
 	if c.version() == nil {

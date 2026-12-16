@@ -134,6 +134,10 @@ func openHistorical(p paths, id string) error {
 	}
 	defer guard.Close()
 	if err := plan.navigate(p, note, true, true, nil); err != nil {
+		var selection *rexSelectionError
+		if errors.As(err, &selection) {
+			return fmt.Errorf("navigation_failed: %w", err)
+		}
 		return fmt.Errorf("navigation_failed: %w; note: %s; retry with trailmix open --meeting %s", err, note.Path, id)
 	}
 	return cliout.JSON(note, false)

@@ -19,7 +19,7 @@ type Panel struct {
 	change     uint64
 	read       func() briefStatus
 	list       func() menuHistory
-	open       func(string) error
+	open       func(string) string
 	history    menuHistory
 	refreshed  time.Time
 	loading    bool
@@ -33,6 +33,13 @@ type PanelView struct {
 	Status, Navigation       string
 	Activity                 uint64
 	History                  menuHistory
+}
+
+func (b launcherBinding) panelHistory() menuHistory {
+	if !b.bound() {
+		return menuHistory{Status: "History unavailable", contextChanged: true}
+	}
+	return browseMeetings(b.p.home, time.Now(), true)
 }
 
 func NewPanel() (*Panel, error) {
@@ -55,20 +62,15 @@ func NewPanel() (*Panel, error) {
 			}
 			return readBrief(b.p, pollDeadline)
 		},
-		list: func() menuHistory {
+		list: b.panelHistory,
+		open: func(id string) string {
 			if !b.bound() {
-				return menuHistory{Status: "History unavailable"}
-			}
-			return browseMeetings(b.p.home, time.Now(), true)
-		},
-		open: func(id string) error {
-			if !b.bound() {
-				return stateChanged
+				return openContextChanged
 			}
 			cmd := exec.Command(b.cli, "open", "--meeting", id)
 			cmd.Dir = filepath.Dir(b.cli)
 			cmd.Env = append(os.Environ(), "TRAILMIX_HOME="+b.p.home)
-			return cmd.Run()
+			return openFeedback(cmd, id)
 		}}, nil
 }
 
@@ -153,6 +155,10 @@ func (p *Panel) Open(id, revision string) {
 		return
 	}
 	a := PanelAction{ID: id, Revision: revision}
+	if p.history.contextChanged {
+		p.navigation = openContextChanged
+		return
+	}
 	if !p.history.hasRow(a) {
 		p.navigation = "Selection changed. Inspect again."
 		return
@@ -160,11 +166,10 @@ func (p *Panel) Open(id, revision string) {
 	p.navigation = "Opening notes"
 	go func() {
 		result := "Selection changed. Inspect again."
-		if p.list().hasRow(a) {
-			result = "Notes opened"
-			if p.open(id) != nil {
-				result = "Could not open notes. Check the note and workspace."
-			}
+		if h := p.list(); h.contextChanged {
+			result = openContextChanged
+		} else if h.hasRow(a) {
+			result = p.open(id)
 		}
 		p.mu.Lock()
 		defer p.mu.Unlock()

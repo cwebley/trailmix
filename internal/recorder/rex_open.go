@@ -41,6 +41,24 @@ type rexOpen struct {
 	dispatch  func(rexAttempt) error
 	showNote  func(rexRecord, func() bool) error
 	selectTab func(rexOwner) error
+	ready     func(rexRecord, bool)
+}
+
+// A failed client request can still arrive. Keep the cause for callers
+// without printing a raw client response or recommending a second Open.
+type rexSelectionError struct {
+	owner rexOwner
+	cause error
+}
+
+func (e *rexSelectionError) Unwrap() error { return e.cause }
+
+func (e *rexSelectionError) Error() string {
+	return "editor ready; tab selection failed or unconfirmed; a request may arrive late. " + e.owner.directions()
+}
+
+func (o rexOwner) directions() string {
+	return fmt.Sprintf("In Rex, select session %s and tab %s manually", o.Session, o.Window)
 }
 
 var errRexUncertain = errors.New("cannot verify Rex editor")
@@ -59,7 +77,8 @@ func (op rexOpen) locked(ctx context.Context, p paths, b rexBinding, explicitOpe
 		return errRexRecord
 	}
 	defer func() {
-		if errors.Is(err, errRexUncertain) || errors.Is(err, errRexRecord) {
+		var selection *rexSelectionError
+		if !errors.As(err, &selection) && (errors.Is(err, errRexUncertain) || errors.Is(err, errRexRecord)) {
 			err = fmt.Errorf("%w; restore access to the original Rex server and retry verification only. Save edits before closing a confirmed editor. Leave uncertain launches blocked", err)
 		}
 		if err != nil {
@@ -192,15 +211,20 @@ func (op rexOpen) locked(ctx context.Context, p paths, b rexBinding, explicitOpe
 				return errRexRecord
 			}
 		}
-		if op.selectTab == nil {
-			return nil
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		err = op.selectTab(r.Owner)
-		if !current() {
-			return stateChanged
+		if op.selectTab != nil {
+			err = op.selectTab(r.Owner)
+			if !current() {
+				return stateChanged
+			}
+			if err != nil {
+				return &rexSelectionError{r.Owner, err}
+			}
 		}
-		if err != nil {
-			return fmt.Errorf("editor ready; tab selection failed: %w", err)
+		if op.ready != nil {
+			op.ready(r, op.selectTab != nil)
 		}
 	}
 	return nil

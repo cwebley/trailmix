@@ -171,6 +171,20 @@ func TestMeetingWorkspaceIntegration(t *testing.T) {
 	if count := strings.Count(panes(), first.MeetingID); count != 1 {
 		t.Fatalf("duplicate editor targets: %s", panes())
 	}
+	t.Run("Rex preference keeps existing tmux editor", func(t *testing.T) {
+		require("config", "set", "workspace.rex_socket", p.home+"/absent.sock")
+		require("config", "set", "workspace.backend", "rex")
+		defer require("config", "set", "workspace.backend", "tmux")
+		catalogOK(t, exec.Command(tmux, "-S", socket, "switch-client", "-t", "elsewhere").Run())
+		require("start")
+		selected, err := exec.Command(tmux, "-S", socket, "list-clients", "-F", "#{client_session}").Output()
+		if err != nil || strings.TrimSpace(string(selected)) != "elsewhere" {
+			t.Fatal("Record switched client", err)
+		}
+		if out := require("open"); !strings.Contains(string(out), "Existing tmux editor ready") || strings.Count(panes(), first.MeetingID) != 1 {
+			t.Fatal(string(out))
+		}
+	})
 	t.Run("legacy writer reopen", func(t *testing.T) {
 		legacy := p
 		legacy.socket = p.home + "/legacy.sock"

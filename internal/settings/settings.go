@@ -192,8 +192,10 @@ func decode(path string, data []byte) (Settings, error) {
 		if err := decoder.Decode(&s); err != nil {
 			return Settings{}, fmt.Errorf("invalid settings in %s: unknown field or invalid value", path)
 		}
-		if w := s.Workspace; w != nil && (w.Version != 1 || w.Backend != "tmux") {
-			return Settings{}, errors.New("workspace requires version 1 and backend tmux")
+		if w := s.Workspace; w != nil {
+			if err := w.validate(); err != nil {
+				return Settings{}, err
+			}
 		}
 	}
 	for _, value := range []string{s.NotesRoot, s.Template, s.Microphone} {
@@ -229,7 +231,7 @@ func Run(args []string) error {
 		}{path, s}, true)
 	}
 	if len(args) != 3 || args[0] != "set" {
-		return errors.New("usage: trailmix config [show | set notes_root|template|microphone|assistant.command|assistant.format|assistant.timeout_seconds|terminal.command|terminal.focus|recap.enabled|recap.auto_name|transcription.backend VALUE]; commands are JSON arrays")
+		return errors.New("usage: trailmix config [show | set workspace.backend|workspace.rex_socket|notes_root|template|microphone|assistant.command|assistant.format|assistant.timeout_seconds|terminal.command|terminal.focus|recap.enabled|recap.auto_name|transcription.backend VALUE]; commands are JSON arrays")
 	}
 	p, err := Propose(Edit{Key: args[1], Value: args[2]})
 	if err != nil {
@@ -264,7 +266,12 @@ func (e Edit) parse() (any, error) {
 			return nil, errors.New("invalid settings path text")
 		}
 		return resolved, nil
-	case "microphone", "transcription.backend", "assistant.format", "terminal.focus":
+	case "workspace.backend":
+		if value != "tmux" && value != "rex" {
+			return nil, errors.New("workspace.backend must be tmux or rex")
+		}
+		return value, nil
+	case "workspace.rex_socket", "microphone", "transcription.backend", "assistant.format", "terminal.focus":
 		return value, nil
 	case "assistant.command", "terminal.command":
 		var argv []string

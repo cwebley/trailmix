@@ -2,13 +2,13 @@
 
 Write the bits that matter.
 
-TrailMix is a CLI-driven meeting-notes tool for Neovim on macOS 15+. It creates a dated Markdown note, starts native capture with hosted transcription, and opens the note through tmux. The Neovim companion inserts timestamps, shows a searchable live transcript, and asks questions through a configurable headless assistant. The transcript and answers open on the right, with the transcript above answers when both are visible.
+TrailMix is a CLI-driven meeting-notes tool for Neovim on macOS 15+. It creates a dated Markdown note, starts native capture with hosted transcription, and opens the note through tmux by default. You can choose native Rex instead. The Neovim companion inserts timestamps, shows a searchable live transcript, and asks questions through a configurable headless assistant. The transcript and answers open on the right, with the transcript above answers when both are visible.
 
 TrailMix is early software. Short controlled trials work end to end; long real calls have seen little use. Expect rough edges and file issues.
 
 ## Set up a new Mac
 
-TrailMix requires macOS 15 or newer on Apple silicon or Intel. Capture-only use needs no provider account, tmux, or Neovim. For the meeting workspace, install tmux and Neovim 0.11 or newer through your approved package manager. No FFmpeg or virtual audio driver is needed.
+TrailMix requires macOS 15 or newer on Apple silicon or Intel. Capture-only use needs no provider account, tmux, or Neovim. For meeting notes, use Neovim 0.11 or newer with tmux or [native Rex](#native-rex-on-macos). No FFmpeg or virtual audio driver is needed.
 
 ### Install the CLI and capture helper
 
@@ -74,22 +74,22 @@ trailmix doctor
 
 `auth deepgram` prompts for a direct Deepgram project key. For an optional OpenAI override, save a direct OpenAI API key with `trailmix auth`, then use `trailmix start --backend openai`. The assistant for recaps and questions has [separate setup and auth](#configure-the-assistant-command).
 
-Once a hosted test is separately approved, use a short, non-sensitive clip: `trailmix start`, then `trailmix status`, `trailmix stop`, and `trailmix transcript`. `start` opens the workspace and sends both audio tracks to the selected provider. See [Streaming transcription](#streaming-transcription) before using it for a call.
+Once a hosted test is separately approved, use a short, non-sensitive clip: `trailmix start`, then `trailmix status`, `trailmix stop`, and `trailmix transcript`. `start` requests the configured workspace and sends both audio tracks to the selected provider. See [Streaming transcription](#streaming-transcription) before using it for a call.
 
 ## Meeting workspace
 
-Opening a note requires tmux and Neovim 0.11+. When no tmux client is attached, TrailMix opens a terminal with the configured `terminal.command`, which defaults to Terminal.app. TrailMix checks PATH, `/opt/homebrew/bin`, and `/usr/local/bin` for executables. Use an absolute TrailMix executable path in external hotkeys.
+The default workspace requires tmux and Neovim 0.11+. When no tmux client is attached, TrailMix opens a terminal with the configured `terminal.command`, which defaults to Terminal.app. TrailMix checks PATH, `/opt/homebrew/bin`, and `/usr/local/bin` for executables. Use an absolute TrailMix executable path in external hotkeys.
 
 ```sh
 trailmix quick    # New note and hosted transcription, no editor
-trailmix start    # New note, hosted transcription, tmux + Neovim, terminal focus
+trailmix start    # New note, hosted transcription, configured workspace
 trailmix open     # Return to the active or latest meeting note; never capture
 trailmix status   # Capture state, actual microphone, transcription health
 trailmix stop     # Finalize capture; leave notes and focus alone
 trailmix toggle   # Full start when idle; stop active capture otherwise
 ```
 
-While recording, TrailMix prevents idle display sleep and idle system sleep so ScreenCaptureKit keeps its display target even when you are not using the keyboard or mouse. Normal sleep settings resume when capture stops or fails. This does not prevent closing the lid, manually putting the Mac to sleep, or guarantee capture survives locking the screen. Recordings stop automatically after 3 hours, so a forgotten session cannot run overnight; `status` then shows a warning naming the limit. Low-level `record --max-duration 90m` sets a different limit. Repeated `start` reopens the active meeting. An active low-level recording without notes blocks `start`; `toggle` can still stop it. Capture continues if the editor closes, transcription fails, or navigation fails. A navigation error reports the note path and tmux attach target; retry with `open`, or finish with `stop`. Startup can remain `starting` while macOS asks for permission. Only `recording` confirms capture.
+While recording, TrailMix prevents idle display sleep and idle system sleep so ScreenCaptureKit keeps its display target even when you are not using the keyboard or mouse. Normal sleep settings resume when capture stops or fails. This does not prevent closing the lid, manually putting the Mac to sleep, or guarantee capture survives locking the screen. Recordings stop automatically after 3 hours, so a forgotten session cannot run overnight; `status` then shows a warning naming the limit. Low-level `record --max-duration 90m` sets a different limit. With tmux, repeated `start` reopens the active meeting. With Rex, use `trailmix open` instead. An active low-level recording without notes blocks `start`; `toggle` can still stop it. Capture continues if the editor closes, transcription fails, or navigation fails. A navigation error reports the note path and, for tmux, may include an attach target; retry with `open`, or finish with `stop`. Startup can remain `starting` while macOS asks for permission. Only `recording` confirms capture.
 
 Use `trailmix status --brief --json` for a read-only snapshot. Check `schema_version: 1`, `observer_version: 1` and `phase` even on exit 0. A verified writer returns both IDs and a `sample` with targeted control capability, capture seconds, clock age, microphone and system buffer health, and transcription state. Starting includes a pending reservation. Stopping and finalizing do not confirm a successful save. A failed writer reports a reason without private error text.
 
@@ -102,6 +102,33 @@ Both commands use a two-second socket deadline. On exit 1, check the result: `ta
 Notes default to `~/Documents/TrailMix/YYYY-MM-DD/HH-MM-SS.md` in local time. Collisions get a numeric suffix. Each daily `trailmix-YYYY-MM-DD` tmux session has one window per meeting, starting in the daily notes directory. Original dates and paths survive midnight and recorder restart. `open` recreates closed targets and restores the note if its Neovim window switched to another buffer, preserving unsaved text there.
 
 TrailMix prefers the invoking tmux client's best available identity, captured before recorder startup, then the most recently active eligible attached client. When several clients share a pane, tmux cannot identify the invoking client from `TMUX_PANE` alone. A tmux binding can supply `TRAILMIX_TMUX_CLIENT` using `#{client_name}` to make that choice explicit. From an external hotkey, leave it unset. With no attached client, TrailMix runs the terminal command and waits for a client to attach. This slice uses the invoking tmux server or the default server from an external hotkey.
+
+### Native Rex on macOS
+
+Use a running local Rex 1.0.1 server and CLI (API revision 31) with Neovim 0.11 or newer. You don't need tmux, Ghostty, Remote Control or a focus tool. The server can host tabs without Rex.app attached. TrailMix never starts Rex or follows a remote server setting.
+
+```sh
+trailmix config set workspace.backend rex
+trailmix doctor
+trailmix open --meeting ID   # Use a full ID from trailmix meetings list
+```
+
+`trailmix start` and the picker's Record action keep the note and recording even when navigation fails. They can verify an existing editor but won't switch buffers or create a Rex tab. Both first-session and later-tab background creation are disabled pending app testing. If either reports a navigation error, check `trailmix status` before doing anything else. Don't start again. Use `trailmix open` when ready.
+
+Open creates or reuses a verified editor. Select the meeting tab manually in Rex. The CLI prints the note path, daily session label and full session and window IDs on stderr. The label alone doesn't identify the session. The menu and picker show a shorter direction. Open doesn't request a client action or bring Rex to the foreground. If the server is unavailable, start the original local server yourself before using Open.
+
+The default socket is `$XDG_RUNTIME_DIR/rex/server.sock` when that variable is nonempty, otherwise `~/Library/Application Support/rex/server.sock`. Use the same environment in launchers. For a different local server, set one absolute path. The socket must be yours, mode 0600, in a private directory you own, mode 0700. There's no fallback.
+
+```sh
+trailmix config set workspace.rex_socket /absolute/private/rex.sock
+trailmix config set workspace.rex_socket ''   # Return to the standard socket
+```
+
+For linked settings edit the managed source instead. Use `"workspace": {"version": 1, "backend": "rex"}` with an optional `"rex_socket"` inside that object. The override survives a backend change.
+
+Changing the preference doesn't move an editor. Open can reuse an existing verified tmux pane with manual directions even when Rex is preferred. Save and close editors before switching. For a verified Rex editor, run `trailmix open --meeting ID` once after closing it, before changing servers. Look for `Rex editor confirmed closed` even though the command exits nonzero. Stop there. Another Open can create a replacement editor. If the result is unclear, don't repeat Open to check closure. If TrailMix can't verify a launch, leave its ownership record in place. Restore access to the original server and check the editor. A lost launch reply can require manual investigation. Don't delete records or launch another copy.
+
+To return to tmux, run `trailmix config set workspace.backend tmux`. Before downgrading, resolve outstanding launches, close editors, confirm closure and clear the socket override too. Versions predating workspace settings require removing the entire workspace section. Don't downgrade past the ownership reader while records need verification.
 
 ### Record without opening an editor
 
@@ -139,7 +166,7 @@ trailmix start --meeting aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 trailmix status
 ```
 
-This records both audio tracks, writes local evidence and opens the original note. The schedule doesn't set the capture clock or move the file. Hosted transcription sends audio to the configured provider. Add `--backend deepgram` or `--backend openai` to override it for this recording. After stop, automatic recap can send notes and transcript content to your assistant. Both services may charge. Get approval before starting.
+This records both audio tracks and writes local evidence. The default tmux workspace opens the original note. With Rex, check `trailmix status` and use `trailmix open --meeting ID` separately. Don't repeat `start` after a navigation error. The schedule doesn't set the capture clock or move the file. Hosted transcription sends audio to the configured provider. Add `--backend deepgram` or `--backend openai` to override it for this recording. After stop, automatic recap can send notes and transcript content to your assistant. Both services may charge. Get approval before starting.
 
 Only `recording` confirms capture. Repeating the same active ID returns status without opening another editor. Use `open` for navigation. A different active recording, low-level capture or an active backend override request conflicts. If startup times out or navigation fails, check `trailmix status` and compare the meeting ID before using `open` or `stop`. Never retry with `toggle`.
 
@@ -187,7 +214,7 @@ id=$(trailmix meetings pick) && trailmix open --meeting "$id"
 
 The picker needs a terminal on stdin and stderr. Choose a row by number. It prints only the full ID to stdout. Enter or `q` cancels with exit 1 and no ID. For scripts, select a full ID from `meetings list --json` instead.
 
-`open --meeting ID` opens that exact note in tmux and Neovim, including a prepared note or yesterday's note during another recording. It doesn't start capture, change the active recording or fall back to the latest note. The plugin's existing automatic pickup of saved recaps still applies. Use plain `open` to return to the recording.
+`open --meeting ID` opens that exact note in the managed Neovim workspace, including a prepared note or yesterday's note during another recording. It doesn't start capture, change the active recording or fall back to the latest note. The plugin's existing automatic pickup of saved recaps still applies. Use plain `open` to return to the recording.
 
 Explicit open and both saved recap commands check the note through its stored path. They require a regular file up to 32 MiB without hard links or symlinks, including symlinked parent directories. The standard macOS `/tmp` and `/var` aliases work. A linked notes root can work with plain `open` but fail with `note_path_invalid` here. Don't move files by hand to work around this check.
 
@@ -219,17 +246,17 @@ Opening a historical note does not select a new name. Explicit recap generation 
 
 From source on macOS 15+, run `make launcher` to build the CLI and its adjacent `bin/trailmix-launcher`. Neither the installer nor the release archive includes this picker. Run `bin/trailmix launcher` to show it, even if the menu is hidden or not running. A second invocation raises the same panel and clears the filter. No global shortcut is installed.
 
-Type to filter upcoming preparations and history by date, title or full ID. Use Up and Down to select, Return to inspect actions and Command-O to open that exact note through the existing tmux workspace. Check the message in the panel if navigation fails. Browsing never prepares, records or stops. Escape or leaving the panel dismisses it. Command-Q quits the picker. It also exits after a minute hidden unless a preparation is pending. Closing the panel never stops a writer or cancels a submitted command.
+Type to filter upcoming preparations and history by date, title or full ID. Use Up and Down to select, Return to inspect actions and Command-O to open that exact note through the configured workspace. Check the message in the panel if navigation fails. Browsing never prepares, records or stops. Escape or leaving the panel dismisses it. Command-Q quits the picker. It also exits after a minute hidden unless a preparation is pending. Closing the panel never stops a writer or cancels a submitted command.
 
 Review each of these actions, then press Command-Y to confirm or Escape to dismiss:
 
 - Command-P opens Prepare. Tab through title, ISO date, time, named zone, duration and optional agenda. Press Command-P again to review. If creation is unconfirmed, Command-P reviews the same request for retry. The panel retains its inputs in memory until success or quit. Keep the request ID and inputs for CLI recovery with `new --request-id`. Scheduling never starts recording.
-- After Return, Command-R records the selected prepared meeting once and opens its note. Command-K starts a separate Quick recording with a new note and no editor. Both require the capture helper. Run `make build` as well as `make launcher`. Both write locally and send microphone and system audio to the displayed transcription provider. Automatic recap can send notes and transcripts to your configured assistant. Both services may charge.
+- After Return, Command-R records the selected prepared meeting once. With Rex, use Command-O separately to open its note. Command-K starts a separate Quick recording with a new note and no editor. Both require the capture helper. Run `make build` as well as `make launcher`. Both write locally and send microphone and system audio to the displayed transcription provider. Automatic recap can send notes and transcripts to your configured assistant. Both services may charge.
 - Command-S targets the current writer shown above the list, even when it has no note. Stop acknowledgement does not confirm a save.
 
 The panel waits up to 45 seconds for a preparation or start command. Check `trailmix status` and `trailmix meetings show ID` after an uncertain start or failed navigation. Use `meetings list` if Quick returned no ID. Never retry blindly or remove a reservation. Quit and relaunch with `TRAILMIX_DISABLE_LAUNCHER_ACTIONS=1` to keep browsing and Open without Prepare, recording or Stop.
 
-Use the same shell environment each time. The existing TrailMix home must be yours and not group- or world-writable. Use a clean absolute path for `TRAILMIX_HOME`. The picker uses a private per-user socket under `/private/tmp`. Quit it before changing homes, tmux clients, settings roots or builds. The CLI waits up to three seconds for focus acknowledgement. Exit 0 has no output. On `launcher_unavailable`, check the visible panel before retrying. An empty catalog shows "No meetings" in the panel.
+Use the same shell environment each time. The existing TrailMix home must be yours and not group- or world-writable. Use a clean absolute path for `TRAILMIX_HOME`. The picker uses a private per-user socket under `/private/tmp`. Quit it before changing homes, tmux clients, Rex socket roots, settings roots or builds. The CLI waits up to three seconds for focus acknowledgement. Exit 0 has no output. On `launcher_unavailable`, check the visible panel before retrying. An empty catalog shows "No meetings" in the panel.
 
 Set `TRAILMIX_DISABLE_LAUNCHER=1` to block activation from that environment. To remove the panel, quit it and remove `bin/trailmix-launcher`. The menu, `meetings pick` and ordinary CLI commands work independently.
 
@@ -276,7 +303,7 @@ From source on macOS 15+, `make menu` builds `bin/TrailMixMenu.app` and the adja
 
 To run it, start `bin/TrailMixMenu.app/Contents/MacOS/trailmix-menu` from the same shell environment you use for TrailMix. Keep the CLI beside the app for navigation. The existing TrailMix home must belong to you, with no group or other write access. Use an absolute, clean `TRAILMIX_HOME` if overriding the default. One observer holds `menu.lock` in that home. Don't remove the lock file while it's running.
 
-The label shows state, confirmed capture time and warnings. Click to see both audio tracks, transcription and the last failure this observer saw. The expanded menu can show titles for up to three recent and three upcoming meetings. Open notes asks the CLI to check and open that exact ID. History can be partial or unavailable. Use the arrow keys and Return in the menu.
+The label shows state, confirmed capture time and warnings. Click to see both audio tracks, transcription and the last failure this observer saw. The expanded menu can show titles for up to three recent and three upcoming meetings. Open notes asks the CLI to check and open that exact ID. Reopen the menu for manual Rex directions or an error. History can be partial or unavailable. Use the arrow keys and Return in the menu.
 
 Stop recording targets the writer shown when you opened the menu, even without notes. If the selection expires or changes, reopen the menu and check again. Acceptance doesn't confirm a save. Configured transcription, export and paid recap work can still run. Check `trailmix status` for the outcome. Hide for one minute or quit without affecting recording, CLI control or the tmux indicator. Starting the menu again requests fresh status.
 
@@ -467,7 +494,7 @@ Both show and apply use the [historical note path checks](#revisit-a-meeting) an
 
 For a separate, undoable buffer edit, run `trailmix recap apply "$id"`. It restores the latest saved result at the time of that command, replacing generated sections including edits inside them. It preserves rough notes, even in a hidden buffer. Review the result and save it yourself or undo once. Neither command launches an assistant.
 
-Apply needs one matching note loaded in a TrailMix tmux pane with the updated plugin. It won't launch an editor or resolve swap recovery. If the buffer or saved result changes during selection, inspect it before retrying. For an unconfirmed response, check the buffer first. Close conflicting copies yourself. TrailMix cannot detect arbitrary external editors.
+Apply needs one matching note loaded in a verified TrailMix tmux or Rex editor with the updated plugin. It won't launch an editor or resolve swap recovery. If the buffer or saved result changes during selection, inspect it before retrying. For an unconfirmed response, check the buffer first. Close conflicting copies yourself. TrailMix cannot detect arbitrary external editors.
 
 CLI generation saves the recap privately. With automatic naming enabled, an eligible closed note may also be renamed:
 
@@ -827,7 +854,7 @@ In a source checkout, see [developer fixture replay](docs/features/transcription
 - `internal/recorder/`: CLI lifecycle, tmux recording indicator, unique meeting notes and associations, detached recorder, Unix-socket control, and native process supervision.
 - `internal/meeting/`: recorder-owned identity, legacy ID preservation, and atomic JSON persistence.
 - `internal/settings/`: XDG workspace preferences and CLI configuration.
-- `internal/navigation/`: tmux targets, Neovim buffer restoration, configured terminal launch, and Aerospace or app focus.
+- `internal/navigation/`: managed Neovim checks for tmux and Rex, tmux targets, buffer restoration, configured terminal launch, and Aerospace or app focus.
 - `lua/trailmix/`: Neovim companion plugin.
 - `tests/nvim/`: isolated headless Neovim checks.
 - `native/Capture.swift`: ScreenCaptureKit microphone/system capture, PCM files, and timing journals.

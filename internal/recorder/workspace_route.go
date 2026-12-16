@@ -10,7 +10,7 @@ import (
 	"github.com/cwebley/trailmix/internal/settings"
 )
 
-// Only simulated in this slice. A tmux lookup returns a pinned reuse action
+// A tmux lookup returns a pinned reuse action
 // or positive clearance, never permission to create a replacement in tmux.
 type rexAdapter struct {
 	preferred bool
@@ -96,7 +96,21 @@ func restoreOwner(p paths, guard *os.File, n meetingNote) (_ navigation.RestoreT
 		return navigation.SelectRestore(p.home, n.Target)
 	}
 	a := p.workspaceAdapter
-	if r.State != "verified" || a == nil || a.endpoint != r.Endpoint {
+	if r.State != "verified" {
+		return zero, errRexUncertain
+	}
+	if a == nil {
+		cfg, err := settings.Read()
+		if err != nil {
+			return zero, err
+		}
+		x, err := installedRex(cfg.RexSocket(), r.Endpoint)
+		if err != nil {
+			return zero, errRexUncertain
+		}
+		a = x.adapter(nil)
+	}
+	if a.endpoint != r.Endpoint {
 		return zero, errRexUncertain
 	}
 	target, err := navigation.SelectManagedRestore(p.home, n.Target, r.RPC, r.Owner.Editor.PID)
@@ -173,11 +187,17 @@ func (plan workspacePlan) navigate(p paths, n meetingNote, explicit, historical 
 			return errors.New("cannot verify writer instance for Rex; check trailmix status")
 		}
 
-		if adapter == nil || r.outstanding() && adapter.endpoint != r.Endpoint {
-			return errors.New("cannot verify original Rex editor; restore access to the original server, save and close the editor before switching")
-		}
 		if !r.outstanding() {
-			reuse, err := adapter.tmuxOwner(n.Target)
+			lookup := func(note navigation.Target) (func() error, error) {
+				return navigation.TmuxOwner(p.home, note, func() bool {
+					now, err := routeRecord(guard, b)
+					return err == nil && now == r && current()
+				})
+			}
+			if adapter != nil {
+				lookup = adapter.tmuxOwner
+			}
+			reuse, err := lookup(n.Target)
 			if err != nil {
 				return fmt.Errorf("cannot verify tmux editor; save and close it before switching: %w", err)
 			}
@@ -194,6 +214,26 @@ func (plan workspacePlan) navigate(p paths, n meetingNote, explicit, historical 
 				return err
 			}
 		}
+		if adapter == nil {
+			expected := ""
+			if r.outstanding() {
+				expected = r.Endpoint
+			}
+			x, resolveErr := installedRex(plan.cfg.RexSocket(), expected)
+			if !current() {
+				return stateChanged
+			}
+			if resolveErr != nil {
+				if r.outstanding() {
+					return fmt.Errorf("cannot verify original Rex editor; check the original socket and tools: %w", resolveErr)
+				}
+				return resolveErr
+			}
+			adapter = x.adapter(nil)
+		}
+		if r.outstanding() && adapter.endpoint != r.Endpoint {
+			return errors.New("cannot verify original Rex editor; restore access to the original server, save and close the editor before switching")
+		}
 		if explicit && adapter.showNote == nil {
 			return errors.New("cannot restore the note in Rex")
 		}
@@ -201,9 +241,21 @@ func (plan workspacePlan) navigate(p paths, n meetingNote, explicit, historical 
 			return errors.New("Rex unavailable; check the local server and tools")
 		}
 		b.Endpoint = adapter.endpoint
-		err = adapter.locked(context.Background(), p, b, explicit, guard, current)
+		op := adapter.rexOpen
+		var notice string
+		op.ready = func(r rexRecord, requested bool) {
+			action := "tab selection unavailable"
+			if requested {
+				action = "tab selection requested, visibility unconfirmed"
+			}
+			notice = fmt.Sprintf("Rex editor ready for %q (trailmix-%s); %s. %s", r.Path, r.Day, action, r.Owner.directions())
+		}
+		err = op.locked(context.Background(), p, b, explicit, guard, current)
 		if err == nil && !current() {
 			return stateChanged
+		}
+		if err == nil && notice != "" {
+			fmt.Fprintln(os.Stderr, notice)
 		}
 		return err
 	}

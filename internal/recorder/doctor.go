@@ -160,12 +160,20 @@ func diagnose(p paths) []check {
 		add(ok(backend.label, "saved (not verified with provider)"))
 	}
 
-	tmux, err := navigation.Find("tmux")
-	if err != nil {
-		add(fail("tmux", "not found", "brew install tmux"))
+	if cfg.WorkspaceBackend() == "rex" {
+		if _, err := installedRex(cfg.RexSocket(), ""); err != nil {
+			add(fail("Rex", err.Error(), "Check the Rex CLI and running local 1.0.1 server, private socket and Neovim. No automatic startup."))
+		} else {
+			add(ok("Rex", "Local server verified. Open checks editor readiness and prints manual tab directions."))
+		}
+		add(warn("Rex background creation", "Disabled. Record keeps the note without creating a tab.", "Use trailmix open when ready. Automatic tab selection is off."))
 	} else {
-		version, _ := output(tmux, "-V")
-		add(ok("tmux", version))
+		tmuxChecks(cfg, add)
+	}
+	if program, err := assistant.Resolve(cfg.Assistant); err != nil {
+		add(warn("Assistant", err.Error(), "needed only for ask; install it or change assistant.command"))
+	} else {
+		add(ok("Assistant", program))
 	}
 	if nvim, err := navigation.Find("nvim"); err != nil {
 		add(fail("Neovim", "not found", "brew install neovim"))
@@ -178,7 +186,17 @@ func diagnose(p paths) []check {
 			add(ok("Neovim", version))
 		}
 	}
+	return checks
+}
 
+func tmuxChecks(cfg settings.Settings, add func(check)) {
+	tmux, err := navigation.Find("tmux")
+	if err != nil {
+		add(fail("tmux", "not found", "brew install tmux"))
+	} else {
+		version, _ := output(tmux, "-V")
+		add(ok("tmux", version))
+	}
 	if program, err := navigation.Find(cfg.Terminal.Command[0]); err != nil {
 		add(fail("Terminal", cfg.Terminal.Command[0]+" not found", "install it, or change terminal.command"))
 	} else {
@@ -202,12 +220,6 @@ func diagnose(p paths) []check {
 		add(ok("Focus", cfg.Terminal.Focus))
 	}
 
-	if program, err := assistant.Resolve(cfg.Assistant); err != nil {
-		add(warn("Assistant", err.Error(), "needed only for ask; install it or change assistant.command"))
-	} else {
-		add(ok("Assistant", program))
-	}
-
 	if tmux != "" {
 		left, errLeft := output(tmux, "show-options", "-gqv", "status-left")
 		right, errRight := output(tmux, "show-options", "-gqv", "status-right")
@@ -220,7 +232,6 @@ func diagnose(p paths) []check {
 			add(warn("tmux indicator", "not in status line", "optional; see the README's recording indicator section"))
 		}
 	}
-	return checks
 }
 
 func doctor(p paths, args []string) error {

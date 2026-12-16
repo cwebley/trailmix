@@ -9,14 +9,33 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
 // Workspace is optional so unrelated config updates don't introduce a key
 // that older strict readers reject. Read validates every explicit choice.
 type Workspace struct {
-	Version int    `json:"version"`
-	Backend string `json:"backend"`
+	Version   int     `json:"version"`
+	Backend   string  `json:"backend"`
+	RexSocket *string `json:"rex_socket,omitempty"`
+}
+
+func (s Settings) RexSocket() *string {
+	if s.Workspace == nil {
+		return nil
+	}
+	return s.Workspace.RexSocket
+}
+
+func (w Workspace) validate() error {
+	if w.Version != 1 || (w.Backend != "tmux" && w.Backend != "rex") {
+		return errors.New("workspace requires version 1 and backend tmux or rex")
+	}
+	if p := w.RexSocket; p != nil && (!filepath.IsAbs(*p) || filepath.Clean(*p) != *p || *p == "/" || len(*p) >= 104 || strings.IndexFunc(*p, unicode.IsControl) >= 0) {
+		return errors.New("workspace.rex_socket must be a clean absolute local socket path under 104 bytes")
+	}
+	return nil
 }
 
 func (s Settings) WorkspaceBackend() string {

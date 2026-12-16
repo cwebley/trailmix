@@ -1,6 +1,7 @@
 package recorder
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -73,6 +74,63 @@ func TestRouteActiveAndExplicit(t *testing.T) {
 	p.workspaceAdapter = nil
 	if err := openHistorical(p, f.ID); err == nil || !strings.Contains(err.Error(), "original Rex") {
 		t.Fatal(err)
+	}
+}
+
+func TestRexOpenDirections(t *testing.T) {
+	p, f, s := routedFixture(t)
+	controlPeer(t, p, s.handleControl)
+	a := p.workspaceAdapter
+	selectTab := a.selectTab
+	a.selectTab = nil
+
+	diagnostic := func(run func() error) string {
+		t.Helper()
+		file, err := os.CreateTemp(t.TempDir(), "diagnostic")
+		catalogOK(t, err)
+		old := os.Stderr
+		os.Stderr = file
+		defer func() { os.Stderr = old; file.Close() }()
+		catalogOK(t, run())
+		data, err := os.ReadFile(file.Name())
+		catalogOK(t, err)
+		return string(data)
+	}
+	if got := diagnostic(func() error { return workspace(p, "start") }); strings.Contains(got, "editor ready") {
+		t.Fatal(got)
+	}
+	active := func() error { return workspace(p, "open") }
+	saved := func() error { return openHistorical(p, f.ID) }
+	check := func(got, action string) {
+		t.Helper()
+		for _, want := range []string{"editor ready", action, f.owner.Session, f.owner.Window, f.Path, "manually"} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("missing %q in %q", want, got)
+			}
+		}
+		if strings.Contains(got, "retry") || strings.Contains(got, "PRIVATE") {
+			t.Fatal(got)
+		}
+	}
+	check(diagnostic(saved), "selection unavailable")
+	if f.selections != 0 {
+		t.Fatal("unexpected selection")
+	}
+	a.selectTab = selectTab
+	check(diagnostic(active), "requested, visibility unconfirmed")
+	a.selectTab = func(o rexOwner) error {
+		catalogOK(t, selectTab(o))
+		return errors.Join(context.DeadlineExceeded, errors.New("PRIVATE"))
+	}
+	for _, open := range []func() error{saved, active} {
+		err := open()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+		check(err.Error(), "may arrive late")
+	}
+	if f.launches != 1 || f.selections != 3 || f.record(t).State != "verified" {
+		t.Fatal("unexpected dispatch or lost owner")
 	}
 }
 

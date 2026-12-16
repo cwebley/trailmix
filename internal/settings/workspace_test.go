@@ -145,7 +145,7 @@ func TestWorkspaceRejectsAmbiguousSettings(t *testing.T) {
 	for _, body := range []string{
 		``, `null`, `[]`, `{} {}`, `{}x`, `{"required":true}`, `{"workspace":null}`, `{"workspace":{}}`,
 		`{"workspace":{"version":1}}`, `{"workspace":{"backend":"tmux"}}`, `{"workspace":{"version":2,"backend":"tmux"}}`,
-		`{"workspace":{"version":1,"backend":"rex"}}`, `{"workspace":{"version":1,"backend":"tmux","future":true}}`,
+		`{"workspace":{"version":1,"backend":"rex","rex_socket":""}}`, `{"workspace":{"version":1,"backend":"other"}}`, `{"workspace":{"version":1,"backend":"tmux","future":true}}`,
 		`{"workspace":{"version":2,"Version":1,"backend":"tmux"}}`, `{"workspace":{},"WORKSPACE":{"version":1,"backend":"tmux"}}`,
 		`{"terminal":{"focus":null}}`, `{"terminal":{"command":["term",null]}}`, `{"terminal":{"focus":"none","focus":"auto"}}`,
 	} {

@@ -28,6 +28,64 @@ func awaitMenu(t *testing.T, m *Menu, ready func(MenuView) bool) MenuView {
 	}
 }
 
+func TestOpenFeedback(t *testing.T) {
+	home := t.TempDir()
+	fake := filepath.Join(home, "cli")
+	catalogOK(t, os.WriteFile(fake, []byte(`#!/bin/sh
+printf '%s\n' "$1" >&2
+exit "$2"
+`), 0700))
+	tab := "01234567-89ab-cdef-0123-456789abcdef"
+	ready := "Rex editor ready for \"PRIVATE\" (trailmix-2026-04-01); tab selection unavailable. " + (rexOwner{Session: "session:" + tab, Window: "window:" + tab}).directions()
+	tmux := `Existing tmux editor ready for "/PRIVATE"; select trailmix-2026-04-01 window $0:@1 pane %2 manually`
+	closed := "trailmix: navigation_failed: meeting " + catalogID + ` at "/PRIVATE": Rex editor confirmed closed; retry to open; note: /PRIVATE; retry with trailmix open --meeting ` + catalogID
+	for _, tc := range []struct{ line, status, want string }{
+		{ready, "0", "In Rex, select trailmix-2026-04-01 tab " + tab + " manually."},
+		{ready, "1", openFailed},
+		{"PRIVATE", "1", openFailed},
+		{tmux, "0", "Select the existing meeting pane in tmux manually."},
+		{tmux + "\nPRIVATE", "0", openUnspecified},
+		{tmux + "\n" + ready, "0", openUnspecified},
+		{ready + "\n" + tmux, "0", openUnspecified},
+		{closed, "1", openClosed},
+		{closed, "2", openFailed},
+		{closed + "\nPRIVATE", "1", openFailed},
+		{strings.ReplaceAll(closed, catalogID, otherID), "1", openFailed},
+		{strings.Replace(closed, "Rex editor confirmed closed", "Rex ownership uncertain", 1), "1", openFailed},
+		{"", "0", "Notes opened"},
+		{"PRIVATE\n" + ready, "0", "Notes opened. Check the workspace for the meeting tab."},
+		{ready + "\n" + strings.Repeat("x", rexLimit), "0", "Notes opened. Check the workspace for the meeting tab."},
+	} {
+		cmd := exec.Command(fake, tc.line, tc.status)
+		cmd.Env = []string{"HOME=" + home}
+		if got := openFeedback(cmd, catalogID); got != tc.want {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestOpenFeedbackInheritedStderr(t *testing.T) {
+	cmd := exec.Command("/bin/sh", "-c", `echo 'Existing tmux editor ready for "/PRIVATE"; select trailmix-2026-04-01 window $0:@1 pane %2 manually' >&2
+/bin/sleep 5 &
+exit 0`)
+	cmd.Env = []string{"HOME=" + t.TempDir()}
+	start := time.Now()
+	if got := openFeedback(cmd, catalogID); got != openUnspecified || time.Since(start) > 4*time.Second {
+		t.Fatal(got, time.Since(start))
+	}
+}
+
+func TestOpenFeedbackIncompleteClosure(t *testing.T) {
+	closed := "trailmix: navigation_failed: meeting " + catalogID + ` at "/PRIVATE": Rex editor confirmed closed; retry to open; note: /PRIVATE; retry with trailmix open --meeting ` + catalogID
+	cmd := exec.Command("/bin/sh", "-c", `printf '%s' "$1" >&2
+(/bin/sleep 3; echo PRIVATE >&2) &
+exit 1`, "cli", closed)
+	cmd.Env = []string{"HOME=" + t.TempDir()}
+	if got := openFeedback(cmd, catalogID); got != openFailed {
+		t.Fatal(got)
+	}
+}
+
 func TestMenuContention(t *testing.T) {
 	p := testPaths(t)
 	s := testWriter()
@@ -38,7 +96,7 @@ func TestMenuContention(t *testing.T) {
 	opening, listing := make(chan string, 1), make(chan struct{})
 	m := &Menu{live: observer{now: time.Now}, read: func() briefStatus { return readBrief(p, pollDeadline) }, stop: func(id writerIdentity) controlResult { return exchangeControl(p.socket, &id, controlTimeout) },
 		history: menuHistory{Recent: []menuRow{{ID: catalogID, Label: "PRIVATE"}}},
-		open:    func(id string) error { opening <- id; <-blocked; return nil },
+		open:    func(id string) string { opening <- id; <-blocked; return "Notes opened" },
 		list:    func() menuHistory { close(listing); <-blocked; return menuHistory{} }}
 	m.Open(otherID)
 	m.Open(catalogID)
@@ -210,9 +268,11 @@ func TestMenuCrash(t *testing.T) {
 		t.Fatal("observer stopped writer")
 	default:
 	}
-	catalogOK(t, m.open(catalogID))
+	if got := m.open(catalogID); got != "Notes opened" {
+		t.Fatal(got)
+	}
 	catalogOK(t, os.Rename(p.home+"/menu.lock", p.home+"/moved"))
-	if m.read().validLive() || m.open(catalogID) == nil {
+	if m.read().validLive() || m.open(catalogID) != openContextChanged {
 		t.Fatal("lost binding")
 	}
 	t.Setenv("TRAILMIX_HOME", "relative")

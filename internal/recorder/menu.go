@@ -23,7 +23,7 @@ type Menu struct {
 	read          func() briefStatus
 	stop          func(writerIdentity) controlResult
 	list          func() menuHistory
-	open          func(string) error
+	open          func(string) string
 	selected      stopSelection
 	serial        uint64
 	history       menuHistory
@@ -37,6 +37,7 @@ type menuRow struct{ ID, Label, Revision string }
 type menuHistory struct {
 	Recent, Upcoming []menuRow
 	Status           string
+	contextChanged   bool
 }
 type MenuView struct {
 	Label, Summary, Failure, Delivery, Notice, Navigation string
@@ -122,14 +123,14 @@ func newMenu(cli string, env []string) (*Menu, error) {
 			}
 			return menuMeetings(p.home, time.Now())
 		},
-		open: func(id string) error {
+		open: func(id string) string {
 			if !bound() {
-				return stateChanged
+				return openContextChanged
 			}
 			cmd := exec.Command(cli, "open", "--meeting", id)
 			cmd.Dir = filepath.Dir(cli)
 			cmd.Env = append(env, "TRAILMIX_HOME="+p.home)
-			return cmd.Run()
+			return openFeedback(cmd, id)
 		},
 	}, nil
 }
@@ -231,13 +232,10 @@ func (m *Menu) Open(id string) {
 			if r.ID == id && id != "" {
 				m.navigation = "Opening notes"
 				go func() {
-					err := m.open(id)
+					result := m.open(id)
 					m.mu.Lock()
 					defer m.mu.Unlock()
-					m.navigation = "Notes opened"
-					if err != nil {
-						m.navigation = "Could not open notes"
-					}
+					m.navigation = result
 				}()
 				return
 			}

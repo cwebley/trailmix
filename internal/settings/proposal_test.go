@@ -182,9 +182,46 @@ func TestPreviewAndSparseUpdate(t *testing.T) {
 	}
 }
 
+func TestRexWorkspaceEdits(t *testing.T) {
+	path := fixture(t, "")
+	set := func(key, value string) error { return Run([]string{"set", "workspace." + key, value}) }
+	must(t, set("rex_socket", "/private/test naïve.sock"))
+	s, err := Read()
+	must(t, err)
+	if s.WorkspaceBackend() != "tmux" || *s.RexSocket() != "/private/test naïve.sock" {
+		t.Fatal(s.Workspace)
+	}
+	pending, err := Propose(Edit{"workspace.backend", "rex"})
+	must(t, err)
+	must(t, set("rex_socket", ""))
+	if pending.Apply() == nil {
+		t.Fatal("stale switch")
+	}
+	must(t, set("backend", "rex"))
+	s, err = Read()
+	must(t, err)
+	if s.WorkspaceBackend() != "rex" || s.RexSocket() != nil {
+		t.Fatal(s.Workspace)
+	}
+	before := content(t, path)
+	for _, bad := range []string{"relative", "unix:///remote", "/", "/a/../b", "/a\nb", "/" + strings.Repeat("a", 103)} {
+		if set("rex_socket", bad) == nil || content(t, path) != before {
+			t.Fatal("bad override", bad)
+		}
+	}
+	if set("backend", "") == nil {
+		t.Fatal("cleared backend")
+	}
+	must(t, os.Rename(path, path+".source"))
+	must(t, os.Symlink(path+".source", path))
+	if set("backend", "tmux") == nil || content(t, path) != before {
+		t.Fatal("overwrote linked settings")
+	}
+}
+
 func TestInvalidFileBlocksSet(t *testing.T) {
 	path := fixture(t, "{}")
-	for _, body := range []string{"", `{} {}`, `{"terminal":{"focus":"none","Focus":"auto"}}`, `{"assistant":{"SECRET":1}}`, `{"recap":null}`, `{"template":"\udc00"}`, `{"workspace":{"backend":"rex","version":1}}`, `{"terminal":{"command":["SECRET",null]}}`} {
+	for _, body := range []string{"", `{} {}`, `{"terminal":{"focus":"none","Focus":"auto"}}`, `{"assistant":{"SECRET":1}}`, `{"recap":null}`, `{"template":"\udc00"}`, `{"workspace":{"backend":"rex","version":2}}`, `{"terminal":{"command":["SECRET",null]}}`} {
 		must(t, os.WriteFile(path, []byte(body), 0600))
 		err := Run([]string{"set", "microphone", "mic"})
 		if err == nil || strings.Contains(err.Error(), "SECRET") || content(t, path) != body {

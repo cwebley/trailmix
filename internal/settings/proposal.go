@@ -76,6 +76,9 @@ func Propose(edits ...Edit) (*Proposal, error) {
 		}
 		old, key := leaf(defaults, edit.Key)
 		prior := old[key]
+		if edit.Key == "workspace.backend" {
+			prior = current.WorkspaceBackend()
+		}
 		if prior == nil {
 			prior = ""
 		} // omitted template and microphone
@@ -91,7 +94,15 @@ func Propose(edits ...Edit) (*Proposal, error) {
 			continue
 		}
 		object, name := leaf(stored, edit.Key)
-		object[name] = value
+		if strings.HasPrefix(edit.Key, "workspace.") && len(object) == 0 {
+			object["version"] = 1
+			object["backend"] = current.WorkspaceBackend()
+		}
+		if edit.Key == "workspace.rex_socket" && value == "" {
+			delete(object, name)
+		} else {
+			object[name] = value
+		}
 		change := Change{edit.Key, string(from), string(to)}
 		if strings.HasSuffix(edit.Key, ".command") {
 			change.Before, change.After = "[redacted]", "[redacted]"

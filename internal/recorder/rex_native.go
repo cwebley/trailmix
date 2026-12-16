@@ -22,6 +22,7 @@ type rexNative struct {
 	nvim                             string
 	firstBackground, laterBackground bool
 	witness                          func(rexAttempt) rexWitness
+	acknowledge                      func(rexAttempt, rexOwner) bool
 	process                          func(int) (instance rexProcess, parent int)
 }
 
@@ -107,15 +108,23 @@ func (x rexNative) daily(a rexAttempt) (string, error) {
 		if r.Day != a.Day || !r.outstanding() {
 			continue
 		}
-		if r.State != "verified" || r.Endpoint != a.Endpoint || session != "" && r.Owner.Session != session {
+		if r.State != "verified" || r.Endpoint != a.Endpoint {
 			return "", errRexUncertain
 		}
 		e, err := x.inspect(r)
-		if err != nil || !e.matches(r) {
+		if err != nil || e.Attempt != r.rexAttempt {
 			return "", errRexUncertain
 		}
 		if now, err := (rexStore{d, b}).read(); err != nil || now != r {
 			return "", errRexRecord
+		}
+		// A completed sibling can disappear between meetings. Never adopt
+		// its session or update its record on behalf of a different Open.
+		if e.Closed && e.NoDelayedLaunch && e.clear() {
+			continue
+		}
+		if !e.matches(r) || session != "" && r.Owner.Session != session {
+			return "", errRexUncertain
 		}
 		session = r.Owner.Session
 	}
@@ -133,21 +142,37 @@ func (x rexNative) prepare(a rexAttempt, explicit bool, current func() bool) (fu
 	if !explicit && ((session == "" && !x.firstBackground) || (session != "" && !x.laterBackground)) {
 		return nil, fmt.Errorf("Rex background creation disabled; run trailmix open --meeting %s when ready and find the tab in trailmix-%s", a.ID, a.Day)
 	}
+	launch, err := x.editor(a).StartArgs()
+	if err != nil {
+		return nil, err
+	}
 	return func(attempt rexAttempt) error {
 		if attempt != a || !current() {
 			return stateChanged
 		}
-		window, sid, err := x.create(a, x.nvim, filepath.Dir(a.Path), session)
+		window, sid, err := x.create(a, launch, filepath.Dir(a.Path), session)
 		if err != nil {
 			return err
 		}
 		if err := x.editor(a).Wait(current); err != nil {
 			return err
 		}
-		o := x.witness(a).Original
-		if !o.valid() || sid != o.Session || window.Window != o.Window || window.Blocks[0] != o.Block {
+		pid, err := x.editor(a).Startup()
+		if err != nil || pid < 2 || !current() {
 			return errRexUncertain
 		}
-		return nil
+		if x.acknowledge != nil {
+			editor, parent := x.process(pid)
+			terminal, _ := x.process(parent)
+			owner := rexOwner{Session: sid, Window: window.Window, Block: window.Blocks[0], Editor: editor, Terminal: terminal}
+			if !owner.valid() || !x.member(owner) || !current() || !x.acknowledge(a, owner) {
+				return errRexUncertain
+			}
+		}
+		o := x.witness(a).Original
+		if !o.valid() || pid != o.Editor.PID || sid != o.Session || window.Window != o.Window || window.Blocks[0] != o.Block {
+			return errRexUncertain
+		}
+		return x.editor(a).Load(pid, func() bool { return x.live(a, o) && current() })
 	}, nil
 }

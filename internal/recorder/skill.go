@@ -113,9 +113,9 @@ func installedSkill(version string) skillManifest {
 		add(key+".logout", cmd+" logout", cmd+" logout", "local_mutation", "permission to remove the saved key", "text", "Removes the local key only.", "Check credential status.")
 	}
 	add("config.show", "config [show]", "config show", meta, "local settings access", "JSON settings and path", "Treat paths and command arguments as private.", "Ask the user to check settings.")
-	add("config.set", "config set KEY VALUE", "config set recap.enabled false", write, "approved key and value", "empty", "Writes settings. Assistant and terminal commands are JSON arrays and can run later. Backend selection requires saved credentials. Recap settings affect future transfers and naming.", "Re-read config show before changing anything else.")
+	add("config.set", "config set KEY VALUE", "config set recap.enabled false", write, "approved key and value", "empty", "Writes settings. Assistant and terminal commands are JSON arrays and can run later. Transcription backend selection requires saved credentials. Recap settings affect future transfers and naming.", "Re-read config show before changing anything else.")
 	add("devices", "devices", "devices", meta, "capture helper", "JSON microphones", "Runs device discovery without recording.", "Check the helper installation.")
-	add("doctor", "doctor [--json]", "doctor --json", meta, "permission to probe local installation and tools", "text or JSON checks", "Runs local diagnostics, including permissions and tmux checks.", "Read checks and fixes even on exit 1.")
+	add("doctor", "doctor [--json]", "doctor --json", meta, "permission to probe local installation and tools", "text or JSON checks", "Runs local diagnostics, including permissions and selected workspace checks.", "Read checks and fixes even on exit 1.")
 	add("meetings.list", "meetings list [--since 7d] [--json]", "meetings list --json", meta, "history access", "text or JSON meetings, partial, issues", "Filters by local calendar dates, not elapsed hours.", inspect)
 	add("meetings.show", "meetings show ID [--json]", "meetings show "+id+" --json", meta, "one full ID", "text or JSON meeting, partial, issues", "Saved metadata only. A recap candidate is not verified content.", inspect)
 	add("meetings.coverage", "meetings show ID --coverage [--json]", "meetings show "+id+" --coverage --json", meta, "one full ID", "text or JSON meeting and coverage", "Separates saved capture and transcription evidence by track.", inspect)
@@ -135,10 +135,10 @@ func installedSkill(version string) skillManifest {
 		prefix := "usage --" + selector + " "
 		add("usage."+selector, prefix+pattern+" [--json]", prefix+value+" --json", meta, "saved history and full ID or local meeting date window", "text or JSON meetings, estimated subtotal, partial, issues", "Saved transcription estimates only. Not attempt dates, assistant usage or an invoice.", inspect)
 	}
-	add("open", "open", "open", nav, "active or latest note and tmux/Neovim", "JSON recording status or meeting association", "Opens and focuses without recording. Target can change.", "Confirm the target and use open --meeting ID.")
-	add("open.meeting", "open --meeting ID", "open --meeting "+id, nav, "exact note and tmux/Neovim", meetingJSON, "Opens the selected note without starting or stopping capture.", inspect)
-	add("start", "start"+backend, "start", workspace, "capture consent, permissions, backend approval and tmux/Neovim", statusJSON, startEffects+" Opens the workspace. If already active, plain start can reopen the active note instead. An override then fails.", reconcile)
-	add("start.prepared", "start --meeting ID"+backend, "start --meeting "+id, workspace, "idle recorder, eligible prepared ID, capture consent, backend approval and tmux/Neovim", statusJSON, "Reserves the original note once, starts hosted transcription and opens the workspace. Automatic recap, export and naming may follow.", reconcile)
+	add("open", "open", "open", nav, "active or latest note and configured workspace", "JSON recording status or meeting association", "Opens without recording. Target can change. Rex uses manual directions on stderr, not desktop focus.", "Confirm the target and use open --meeting ID.")
+	add("open.meeting", "open --meeting ID", "open --meeting "+id, nav, "exact note and managed Neovim workspace", meetingJSON, "Opens the selected note without starting or stopping capture. Follow manual Rex tab directions on stderr.", inspect)
+	add("start", "start"+backend, "start", workspace, "capture consent, permissions, backend approval and configured workspace", statusJSON, startEffects+" Opens tmux or checks existing Rex editors without creating tabs. If already active, plain start can reopen the active note instead. An override then fails.", reconcile)
+	add("start.prepared", "start --meeting ID"+backend, "start --meeting "+id, workspace, "idle recorder, eligible prepared ID, capture consent, backend approval and configured workspace", statusJSON, "Reserves the original note once, starts hosted transcription and opens tmux or checks existing Rex editors without creating tabs. Automatic recap, export and naming may follow.", reconcile)
 	add("quick", "quick", "quick", control, "idle recorder, capture consent, permissions and backend approval", statusJSON, startEffects+" No editor.", reconcile)
 	const record = "record [--mic ID] [--output DIR] [--max-duration 3h]"
 	add("record", record, "record", "recording_control local_mutation", "capture consent, permissions, idle recorder and new output directory", statusJSON, "Local microphone and system capture only. No meeting note.", reconcile)
@@ -150,7 +150,7 @@ func installedSkill(version string) skillManifest {
 	add("status.identity", "status --identity", "status --identity", meta, "live recorder", "JSON result and live meeting_id and instance on success", "No disk fallback. Failure does not prove idle.", refresh)
 	add("stop.targeted", "stop --meeting ID --instance TOKEN [--json]", "stop --meeting "+id+" --instance w-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --json", control, "authorized stop and exact pair from status --identity", "text or JSON result, accepted does not confirm completion", stopEffects, refresh)
 	add("stop", "stop", "stop", control, "confirmed intended active recording and stop authorization", statusJSON, stopEffects, reconcile)
-	add("toggle.start", "toggle", "toggle", workspace, "human only, idle recorder and all start permissions", statusJSON, startEffects+" Opens the workspace. Never automate toggle.", reconcile)
+	add("toggle.start", "toggle", "toggle", workspace, "human only, idle recorder and all start permissions", statusJSON, startEffects+" Uses the selected workspace without creating Rex tabs. Never automate toggle.", reconcile)
 	human("human invocation only")
 	add("toggle.stop", "toggle", "toggle", control, "human only, active recorder and stop authorization", statusJSON, stopEffects+" Never automate toggle.", reconcile)
 	human("human invocation only")

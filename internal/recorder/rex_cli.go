@@ -13,13 +13,14 @@ import (
 	"time"
 )
 
-// No installed resolver yet. A socket path and CLI version alone cannot
-// prove the server build, local transport or launch continuity. Only tests
-// supply these qualifications. Do not infer them from a successful call.
+// The resolver must bind the listener to a local process independently
+// of the server's own status reply.
 type rexCLI struct {
 	binary, endpoint string
 	listener         os.FileInfo
 	localRevision31  func() bool
+	instance, host   string
+	serverPID        int
 	run              func(*exec.Cmd) error
 }
 
@@ -50,6 +51,10 @@ func (b *rexOutput) Write(data []byte) (int, error) {
 
 var errLocalRex = errors.New("cannot verify local Rex 1.0.1; start the original local Rex server and retry trailmix open")
 
+func (c rexCLI) address() string {
+	return (&url.URL{Scheme: "unix", Path: c.endpoint}).String()
+}
+
 func (c rexCLI) call(out any, args ...string) error {
 	if !c.pinned() {
 		return errLocalRex
@@ -61,7 +66,7 @@ func (c rexCLI) call(out any, args ...string) error {
 	defer os.RemoveAll(home)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	address := (&url.URL{Scheme: "unix", Path: c.endpoint}).String()
+	address := c.address()
 	cmd := exec.CommandContext(ctx, c.binary, append([]string{"--server", address, "--autostart=false", "--timeout=1s"}, args...)...)
 	cmd.Dir = home
 	cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "LANG=en_US.UTF-8"}
@@ -69,6 +74,27 @@ func (c rexCLI) call(out any, args ...string) error {
 	var output rexOutput
 	cmd.Stdout = &output
 	if !c.pinned() || c.run == nil || c.run(cmd) != nil || ctx.Err() != nil || output.overflow || !c.pinned() || !decodeCatalog(output.buf.Bytes(), out) {
+		return errLocalRex
+	}
+	return nil
+}
+
+type rexStatus struct {
+	Version  string `json:"rex_version"`
+	Revision int    `json:"api_revision"`
+	Instance string `json:"instance_id"`
+	Host     string `json:"host_id"`
+	Endpoint string
+	PID      int
+}
+
+// Compare with the original handshake, not just the restored target IDs.
+func (c rexCLI) serverStatus() error {
+	var v rexStatus
+	if c.instance == "" || c.host == "" || c.serverPID < 2 ||
+		c.call(&v, "server", "status", "--json") != nil ||
+		v.Version != "1.0.1" || v.Revision != 31 || v.Instance != c.instance ||
+		v.Host != c.host || v.PID != c.serverPID || v.Endpoint != c.address() {
 		return errLocalRex
 	}
 	return nil
@@ -82,7 +108,7 @@ func (c rexCLI) version() error {
 	if c.call(&v, "version", "--json") != nil || v.Version != "1.0.1" || v.Revision != 31 {
 		return errLocalRex
 	}
-	return nil
+	return c.serverStatus()
 }
 
 type rexWindow struct {
@@ -90,12 +116,16 @@ type rexWindow struct {
 	Blocks []string `json:"block_ids"`
 }
 
-func (c rexCLI) create(a rexAttempt, nvim, dir, session string) (rexWindow, string, error) {
+func (c rexCLI) create(a rexAttempt, launch []string, dir, session string) (rexWindow, string, error) {
+	if err := c.serverStatus(); err != nil {
+		return rexWindow{}, "", err
+	}
 	args := []string{"new", "trailmix-" + a.Day}
 	if session != "" {
 		args = []string{"window", "new", "-s", session, "--focus=false"}
 	}
-	args = append(args, "--shell=none", "-c", dir, "--json", "--", nvim, "--listen", a.RPC, "--", a.Path)
+	args = append(args, "--shell=none", "-c", dir, "--json", "--")
+	args = append(args, launch...)
 	var w rexWindow
 	if session == "" {
 		var result struct {
@@ -109,16 +139,17 @@ func (c rexCLI) create(a rexAttempt, nvim, dir, session string) (rexWindow, stri
 	} else if c.call(&w, args...) != nil {
 		return w, "", errRexUncertain
 	}
-	if len(w.Blocks) != 1 || session == "" || w.Window == "" || w.Blocks[0] == "" {
+	if len(w.Blocks) != 1 || session == "" || w.Window == "" || w.Blocks[0] == "" || c.serverStatus() != nil {
 		return w, "", errRexUncertain
 	}
 	return w, session, nil
 }
 
 // Use the window list and the block's own nested membership separately.
-// Response details not established by the disposable trial remain fixtures.
+// Use the scoped list, not block inspect: the latter includes API
+// documentation larger than our bounded response buffer.
 func (c rexCLI) member(o rexOwner) bool {
-	if !o.valid() {
+	if !o.valid() || c.serverStatus() != nil {
 		return false
 	}
 	var session struct {
@@ -142,24 +173,32 @@ func (c rexCLI) member(o rexOwner) bool {
 	if !seen[o.Window] || !seen[session.Active] {
 		return false
 	}
-	var inspection struct {
-		Block struct {
-			Session string `json:"session_id"`
-			Window  string `json:"window_id"`
-			ID      string `json:"block_id"`
-			Kind    string `json:"kind"`
-		} `json:"block"`
+	var list struct {
+		Blocks []struct {
+			ID                string `json:"block_id"`
+			Window            string `json:"window_id"`
+			Host              string `json:"host_id"`
+			Creator           string `json:"creator_name"`
+			Placement, Flavor string
+		}
 	}
-	if c.call(&inspection, "block", "inspect", "-s", o.Session, o.Block, "--json") != nil {
+	if c.call(&list, "block", "ls", "-s", o.Session, "-w", o.Window, "--json") != nil {
 		return false
 	}
-	b := inspection.Block
-	if b.Session != o.Session || b.Window != o.Window || b.ID != o.Block || b.Kind != "terminal" {
-		return false
+	found := false
+	for _, b := range list.Blocks {
+		if b.ID != o.Block {
+			continue
+		}
+		if found || b.Window != o.Window || b.Host != c.host || b.Placement != "placed" ||
+			b.Creator != "com.superlogical.terminal" || b.Flavor != "com.superlogical.terminal.shell" {
+			return false
+		}
+		found = true
 	}
 	var process struct {
-		Running bool
-		PID     int
+		Child struct{ PID int }
 	}
-	return c.call(&process, "block", "call", "-s", o.Session, "-b", o.Block, "process") == nil && process.Running && process.PID == o.Terminal.PID
+	return found && c.call(&process, "block", "call", "-s", o.Session, "-b", o.Block, "process") == nil &&
+		process.Child.PID == o.Terminal.PID && c.serverStatus() == nil
 }

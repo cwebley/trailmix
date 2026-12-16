@@ -117,7 +117,31 @@ func TestPanelPreparedRaces(t *testing.T) {
 	p.history = browseMeetings(home, now, true)
 	row := p.history.Upcoming[0]
 	a := PanelAction{Kind: "record", ID: row.ID, Revision: row.Revision}
+	original := p.config
+	p.config = func() (settings.Settings, error) {
+		cfg, err := original()
+		cfg.Workspace = &settings.Workspace{Version: 1, Backend: "rex"}
+		return cfg, err
+	}
 	prompt, backend, problem := p.preview(a)
+	if problem != "" || !strings.Contains(prompt, "tmux may open and focus notes") || !strings.Contains(prompt, "Rex won't create a tab") {
+		t.Fatal(prompt, problem)
+	}
+	// The workspace can change between review and dispatch.
+	p.config = original
+	if other, _, problem := p.preview(a); problem != "" || other != prompt {
+		t.Fatal(other, problem)
+	}
+	dispatched := false
+	p.run = func([]string, string) ([]byte, error) {
+		dispatched = true
+		return nil, nil
+	}
+	p.submit(proposal{a, prompt, backend})
+	if !dispatched {
+		t.Fatal("expected confirmation under the same conditional prompt")
+	}
+	p.run = nil
 	for _, part := range []string{"microphone", "system", "deepgram", "recap", "charge", q.id, q.schedule.Date} {
 		if problem != "" || !strings.Contains(prompt, part) {
 			t.Fatal(prompt, problem)

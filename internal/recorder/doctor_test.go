@@ -56,6 +56,23 @@ func TestDoctorReportsProblemsWithoutPrompting(t *testing.T) {
 	}
 }
 
+func TestDoctorRexWithoutServer(t *testing.T) {
+	p := testPaths(t)
+	p.helper = p.home + "/missing"
+	for _, edit := range [][]string{{"set", "workspace.rex_socket", p.home + "/absent.sock"}, {"set", "workspace.backend", "rex"}, {"set", "terminal.command", `["missing-terminal"]`}} {
+		catalogOK(t, settings.Run(edit))
+	}
+	got := statuses(diagnose(p))
+	if got["Rex"] != "fail" || got["Rex background creation"] != "warn" || got["Neovim"] == "" {
+		t.Fatal(got)
+	}
+	for _, key := range []string{"tmux", "tmux indicator", "Terminal", "Focus"} {
+		if got[key] != "" {
+			t.Fatal(key)
+		}
+	}
+}
+
 func TestDoctorStopsAtInvalidSettingsAndMissingHelper(t *testing.T) {
 	p := testPaths(t)
 	p.helper = filepath.Join(p.home, "TrailMixCapture.app", "Contents", "MacOS", "trailmix-capture")

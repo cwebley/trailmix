@@ -134,6 +134,11 @@ func TestLauncherRefusals(t *testing.T) {
 	if !b.bound() {
 		t.Fatal("fixture environment")
 	}
+	t.Setenv("XDG_RUNTIME_DIR", b.p.home+"/other-runtime")
+	if b.bound() {
+		t.Fatal("changed Rex socket root")
+	}
+	b.request = b.identity()
 	t.Setenv("TMUX", "/fixture,1,0")
 	if b.bound() {
 		t.Fatal("changed tmux")
@@ -151,7 +156,8 @@ func TestLauncherRefusals(t *testing.T) {
 }
 
 func TestPanelBrowse(t *testing.T) {
-	p := testPaths(t)
+	binding := fixtureBinding(t)
+	p := binding.p
 	catalogFixture(t, p.home)
 	putCatalog(t, p.home+"/meetings/bad.json", "PRIVATE")
 	before := catalogTree(t, p.home)
@@ -161,14 +167,14 @@ func TestPanelBrowse(t *testing.T) {
 	now := time.Now()
 	a.clockUpdated = now
 	b.clockUpdated = now
-	list := func() menuHistory { return browseMeetings(p.home, now, true) }
+	list := binding.panelHistory
 	h := list()
 	if len(h.Recent) != 1 || h.Status != "Partial history" || strings.Contains(fmt.Sprint(h), "PRIVATE") {
 		t.Fatal(h)
 	}
 	row := h.Recent[0]
 	opened := make(chan string, 2)
-	m := Panel{live: observer{now: func() time.Time { return now }}, history: h, refreshed: now, list: list, open: func(id string) error { opened <- id; return stateChanged }}
+	m := Panel{live: observer{now: func() time.Time { return now }}, history: h, refreshed: now, list: list, open: func(id string) string { opened <- id; return openFailed }}
 	push := func(s *session) PanelView {
 		now = now.Add(time.Second)
 		m.refreshed = now
@@ -200,6 +206,14 @@ func TestPanelBrowse(t *testing.T) {
 	if len(opened) != 1 || <-opened != catalogID {
 		t.Fatal("wrong ID")
 	}
+	t.Run("changed launch context", func(t *testing.T) {
+		t.Setenv("XDG_RUNTIME_DIR", p.home+"/changed")
+		m.Open(row.ID, row.Revision)
+		wait(openContextChanged)
+		if len(opened) != 0 {
+			t.Fatal("dispatched with changed context")
+		}
+	})
 	putCatalog(t, p.home+"/meetings/"+row.ID+".json", "damaged")
 	m.Open(row.ID, row.Revision)
 	wait("Selection changed")
