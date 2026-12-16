@@ -103,6 +103,17 @@ Notes default to `~/Documents/TrailMix/YYYY-MM-DD/HH-MM-SS.md` in local time. Co
 
 TrailMix prefers the invoking tmux client's best available identity, captured before recorder startup, then the most recently active eligible attached client. When several clients share a pane, tmux cannot identify the invoking client from `TMUX_PANE` alone. A tmux binding can supply `TRAILMIX_TMUX_CLIENT` using `#{client_name}` to make that choice explicit. From an external hotkey, leave it unset. With no attached client, TrailMix runs the terminal command and waits for a client to attach. This slice uses the invoking tmux server or the default server from an external hotkey.
 
+### Upgrade an existing Mac in place
+
+Changing workspaces changes where you open a note. TrailMix still looks up the meeting by its full ID in the same private home and uses the saved absolute paths. There's no import step. Upgrade each Mac separately. Never copy a work archive to a personal Mac.
+
+1. Finish recording and wait for background jobs to finish. While the old tools are available, save and close notes and sidecars normally, including hidden buffers. Resolve swap warnings and uncertain launches on the original server. A missing tmux executable or terminal app doesn't prove an editor exited. If you're unsure, stop here.
+2. Closing an editor can start a naming retry. Wait for any pending rename and other writes to finish after closure. Keep TrailMix and external sync tools from changing the files until you've verified the backup. Make a private, restorable backup of the notes and the entire TrailMix home together, including any recordings stored elsewhere. Keep the original paths and permissions. The defaults are `~/Documents/TrailMix` and `~/Library/Application Support/TrailMix`. Preserve any `notes_root` and `TRAILMIX_HOME` overrides, settings source and XDG roots. Verify the backup before replacing the CLI.
+3. With the updated CLI, run `trailmix meetings list --json` without a date filter. Check an older full ID with `trailmix meetings show ID --json`. Look for it in `trailmix meetings pick` and cancel with `q`. If you use the [Mac picker](#optional-macos-meeting-launcher), relaunch the matching build in the same environment, filter by ID and dismiss with Escape. Neither check needs Open.
+4. Once history and editor ownership are clear, follow [Native Rex](#native-rex-on-macos) below. Check the Rex and Neovim results in `doctor`. The warning about disabled background creation is expected. Open the exact ID and check the original note path. You don't need to keep tmux or Ghostty for a clean Rex workspace.
+
+If a meeting is missing, first check the home and settings. A missing association leaves no row. A damaged one can produce partial history. A row with a missing note can mean the file moved. Missing recording evidence doesn't prove the meeting was prepared or that it never recorded. Conflicting IDs or note markers make the target unsafe. Preserve the originals, compare with the backup and report the issue without private content. Don't guess by title or date, rewrite associations or start a session to recreate history.
+
 ### Native Rex on macOS
 
 Use a running local Rex 1.0.1 server and CLI (API revision 31) with Neovim 0.11 or newer. You don't need tmux, Ghostty, Remote Control or a focus tool. The server can host tabs without Rex.app attached. TrailMix never starts Rex or follows a remote server setting.
@@ -128,7 +139,7 @@ For linked settings edit the managed source instead. Use `"workspace": {"version
 
 Changing the preference doesn't move an editor. Open can reuse an existing verified tmux pane with manual directions even when Rex is preferred. Save and close editors before switching. For a verified Rex editor, run `trailmix open --meeting ID` once after closing it, before changing servers. Look for `Rex editor confirmed closed` even though the command exits nonzero. Stop there. Another Open can create a replacement editor. If the result is unclear, don't repeat Open to check closure. If TrailMix can't verify a launch, leave its ownership record in place. Restore access to the original server and check the editor. A lost launch reply can require manual investigation. Don't delete records or launch another copy.
 
-To return to tmux, run `trailmix config set workspace.backend tmux`. Before downgrading, resolve outstanding launches, close editors, confirm closure and clear the socket override too. Versions predating workspace settings require removing the entire workspace section. Don't downgrade past the ownership reader while records need verification.
+To roll back, stop new launches and settings changes first. Resolve pending attempts with a compatible reader, save and close editors and confirm closure. Then use `trailmix config set workspace.backend tmux` for future opens. It doesn't transfer live editors. Before downgrading, clear the socket override too. Versions predating workspace settings require omitting the entire workspace section. Don't downgrade past the ownership reader while records need verification. If an older binary bypasses protections, require a verified export and restoration plan first. Never delete newer records to make it work.
 
 ### Record without opening an editor
 

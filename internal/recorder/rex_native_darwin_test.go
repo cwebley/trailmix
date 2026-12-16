@@ -237,7 +237,7 @@ func (f *rexLab) launch(args []string, write func(any) error) error {
 	start = append(start, "--clean", "--headless", "-n", "-i", "NONE")
 	child := exec.Command("/usr/bin/env", append(start, args[len(args)-4:]...)...)
 	child.Dir = f.p.home
-	child.Env = []string{"HOME=" + f.p.home, "LANG=en_US.UTF-8", "PATH=" + f.p.home}
+	child.Env = []string{"HOME=" + f.p.home, "LANG=en_US.UTF-8", "PATH=" + f.p.home, "NVIM_LOG_FILE=" + os.DevNull}
 	catalogOK(t, child.Start())
 	f.children[r.RPC] = child
 	t.Cleanup(func() {
