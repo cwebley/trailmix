@@ -23,6 +23,7 @@ type workspacePlan struct {
 	cfg          settings.Settings
 	tmux         *navigation.Navigator
 	rexPreferred bool
+	repeated     bool
 }
 
 func planWorkspace(p paths) (workspacePlan, error) {
@@ -146,9 +147,41 @@ func writerCurrent(p paths, n meetingNote, id writerIdentity, recordingOnly bool
 	return id.valid() && probe.writerIdentity == id
 }
 
+// Read the note first. A status exchange alone cannot bind Stop state to
+// the writer instance, so finish Rex checks with one live observer frame.
+func rexCurrent(p paths, live *writerIdentity, validate func() bool) func() bool {
+	return func() bool {
+		if !validate() {
+			return false
+		}
+		return rexWriter(p, live)
+	}
+}
+
+func rexWriter(p paths, live *writerIdentity) bool {
+	if live == nil {
+		return true
+	}
+	b := readBrief(p, controlTimeout)
+	return b.writerIdentity == *live && (b.Phase == "recording" || b.Phase == "starting" || b.Phase == "stale")
+}
+
+func rexChanged(sent *rexOwner) error {
+	if sent != nil {
+		return &rexSelectionError{*sent, stateChanged}
+	}
+	return stateChanged
+}
+
 // The guard covers owner discovery through dispatch and selection. Stop
 // never takes it. Historical callers also hold the exact artifact lock.
 func (plan workspacePlan) navigate(p paths, n meetingNote, explicit, historical bool, live *writerIdentity) error {
+	if plan.repeated && plan.rexPreferred {
+		if live == nil || !writerCurrent(p, n, *live, false) {
+			return stateChanged
+		}
+		return nil
+	}
 	guard, err := navigationLock(p, live != nil && p.reservation == "")
 	if err != nil {
 		return err
@@ -183,10 +216,15 @@ func (plan workspacePlan) navigate(p paths, n meetingNote, explicit, historical 
 	}
 	adapter := p.workspaceAdapter
 	if r.outstanding() || plan.rexPreferred {
+		// Only the start that launched this writer may prepare a Rex tab.
+		if plan.repeated {
+			return nil
+		}
 		if live != nil && !live.valid() {
 			return errors.New("cannot verify writer instance for Rex; check trailmix status")
 		}
 
+		current = rexCurrent(p, live, current)
 		if !r.outstanding() {
 			lookup := func(note navigation.Target) (func() error, error) {
 				return navigation.TmuxOwner(p.home, note, func() bool {
@@ -242,17 +280,20 @@ func (plan workspacePlan) navigate(p paths, n meetingNote, explicit, historical 
 		}
 		b.Endpoint = adapter.endpoint
 		op := adapter.rexOpen
+		op.writer = func() bool { return rexWriter(p, live) }
 		var notice string
+		var sent *rexOwner
 		op.ready = func(r rexRecord, requested bool) {
 			action := "tab selection unavailable"
 			if requested {
+				sent = &r.Owner
 				action = "tab selection requested, visibility unconfirmed"
 			}
 			notice = fmt.Sprintf("Rex editor ready for %q (trailmix-%s); %s. %s", r.Path, r.Day, action, r.Owner.directions())
 		}
 		err = op.locked(context.Background(), p, b, explicit, guard, current)
 		if err == nil && !current() {
-			return stateChanged
+			return rexChanged(sent)
 		}
 		if err == nil && notice != "" {
 			fmt.Fprintln(os.Stderr, notice)

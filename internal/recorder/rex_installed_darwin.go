@@ -34,5 +34,17 @@ func installedRex(override *string, expected string) (rexNative, error) {
 	if err != nil {
 		return rexNative{}, err
 	}
-	return resolveLocalRex(binary, &endpoint, nvim)
+	x, err := resolveLocalRex(binary, &endpoint, nvim)
+	if err != nil {
+		return rexNative{}, err
+	}
+	return backgroundRex(x), nil
+}
+
+// The controlled 1.0.1 revision 31 trial covered both creation commands
+// independently. It did not establish a local app identity for selection.
+func backgroundRex(x rexNative) rexNative {
+	x.firstBackground = true
+	x.laterBackground = true
+	return x
 }

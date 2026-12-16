@@ -28,7 +28,7 @@ type rexNative struct {
 
 func (x rexNative) adapter(tmux func(navigation.Target) (func() error, error)) *rexAdapter {
 	return &rexAdapter{preferred: true, endpoint: x.endpoint, tmuxOwner: tmux, rexOpen: rexOpen{
-		prepare: x.prepare, inspect: x.inspect, showNote: func(r rexRecord, current func() bool) error {
+		instance: x.instance, prepare: x.prepare, inspect: x.inspect, showNote: func(r rexRecord, current func() bool) error {
 			return x.editor(r.rexAttempt).Show(r.Owner.Editor.PID, func() bool { return x.live(r.rexAttempt, r.Owner) && current() })
 		},
 	}}
@@ -80,17 +80,17 @@ func (x rexNative) inspect(r rexRecord) (rexEvidence, error) {
 // navigationLock serializes different meetings too. Never look up a day by
 // label. A pending sibling might be creating the first session. After the
 // last confirmed closure create a fresh session, never adopt the old one.
-func (x rexNative) daily(a rexAttempt) (string, error) {
+func (x rexNative) daily(a rexAttempt) (rexRecord, error) {
 	d, problem := openCatalogDir(a.Home)
 	if problem != "" {
-		return "", errRexRecord
+		return rexRecord{}, errRexRecord
 	}
 	defer d.Close()
 	names, err := d.Readdirnames(-1)
 	if err != nil {
-		return "", err
+		return rexRecord{}, err
 	}
-	session := ""
+	var sibling rexRecord
 	for _, name := range names {
 		if !strings.HasPrefix(name, "rex-") || !strings.HasSuffix(name, ".json") || name == a.file() {
 			continue
@@ -98,44 +98,45 @@ func (x rexNative) daily(a rexAttempt) (string, error) {
 		id := strings.TrimSuffix(strings.TrimPrefix(name, "rex-"), ".json")
 		var header struct{ Record rexRecord }
 		if !meeting.ValidID(id) || d.metadata(name, &header) != "" || header.Record.Home != a.Home || header.Record.ID != id {
-			return "", errRexRecord
+			return rexRecord{}, errRexRecord
 		}
 		b := header.Record.rexBinding
 		r, err := readRexRecord(d, b)
 		if err != nil || r != header.Record {
-			return "", errRexRecord
+			return rexRecord{}, errRexRecord
 		}
 		if r.Day != a.Day || !r.outstanding() {
 			continue
 		}
 		if r.State != "verified" || r.Endpoint != a.Endpoint {
-			return "", errRexUncertain
+			return rexRecord{}, errRexUncertain
 		}
 		e, err := x.inspect(r)
 		if err != nil || e.Attempt != r.rexAttempt {
-			return "", errRexUncertain
+			return rexRecord{}, errRexUncertain
 		}
 		if now, err := (rexStore{d, b}).read(); err != nil || now != r {
-			return "", errRexRecord
+			return rexRecord{}, errRexRecord
 		}
 		// A completed sibling can disappear between meetings. Never adopt
 		// its session or update its record on behalf of a different Open.
 		if e.Closed && e.NoDelayedLaunch && e.clear() {
 			continue
 		}
-		if !e.matches(r) || session != "" && r.Owner.Session != session {
-			return "", errRexUncertain
+		if !e.matches(r) || sibling.Owner.Session != "" && r.Owner.Session != sibling.Owner.Session {
+			return rexRecord{}, errRexUncertain
 		}
-		session = r.Owner.Session
+		sibling = r
 	}
-	return session, nil
+	return sibling, nil
 }
 
-func (x rexNative) prepare(a rexAttempt, explicit bool, current func() bool) (func(rexAttempt) error, error) {
+func (x rexNative) prepare(a rexAttempt, explicit bool, current, writer func() bool) (func(rexAttempt) error, error) {
 	if x.version() != nil {
 		return nil, errLocalRex
 	}
-	session, err := x.daily(a)
+	sibling, err := x.daily(a)
+	session := sibling.Owner.Session
 	if err != nil {
 		return nil, err
 	}
@@ -147,10 +148,12 @@ func (x rexNative) prepare(a rexAttempt, explicit bool, current func() bool) (fu
 		return nil, err
 	}
 	return func(attempt rexAttempt) error {
-		if attempt != a || !current() {
-			return stateChanged
+		// Revalidate the session owner after reservation and peer checks.
+		confirmed, err := x.daily(a)
+		if err != nil || confirmed.Owner.Session != session || attempt != a || !current() {
+			return errRexNotSent
 		}
-		window, sid, err := x.create(a, launch, filepath.Dir(a.Path), session)
+		window, sid, err := x.create(a, launch, filepath.Dir(a.Path), confirmed, current, writer)
 		if err != nil {
 			return err
 		}

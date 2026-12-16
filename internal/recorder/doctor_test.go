@@ -63,7 +63,7 @@ func TestDoctorRexWithoutServer(t *testing.T) {
 		catalogOK(t, settings.Run(edit))
 	}
 	got := statuses(diagnose(p))
-	if got["Rex"] != "fail" || got["Rex background creation"] != "warn" || got["Neovim"] == "" {
+	if got["Rex"] != "fail" || got["Rex tab selection"] != "warn" || got["Neovim"] == "" {
 		t.Fatal(got)
 	}
 	for _, key := range []string{"tmux", "tmux indicator", "Terminal", "Focus"} {

@@ -124,7 +124,7 @@ func TestPanelPreparedRaces(t *testing.T) {
 		return cfg, err
 	}
 	prompt, backend, problem := p.preview(a)
-	if problem != "" || !strings.Contains(prompt, "tmux may open and focus notes") || !strings.Contains(prompt, "Rex won't create a tab") {
+	if problem != "" || !strings.Contains(prompt, "tmux may open and focus notes") || !strings.Contains(prompt, "Rex may create a background tab. Select it manually.") {
 		t.Fatal(prompt, problem)
 	}
 	// The workspace can change between review and dispatch.

@@ -164,9 +164,9 @@ func diagnose(p paths) []check {
 		if _, err := installedRex(cfg.RexSocket(), ""); err != nil {
 			add(fail("Rex", err.Error(), "Check the Rex CLI and running local 1.0.1 server, private socket and Neovim. No automatic startup."))
 		} else {
-			add(ok("Rex", "Local server verified. Open checks editor readiness and prints manual tab directions."))
+			add(ok("Rex", "Local server verified. Record can prepare a background tab. Open checks editor readiness."))
 		}
-		add(warn("Rex background creation", "Disabled. Record keeps the note without creating a tab.", "Use trailmix open when ready. Automatic tab selection is off."))
+		add(warn("Rex tab selection", "Automatic selection is off. TrailMix cannot verify the intended Mac client.", "Select the tab manually using the CLI directions."))
 	} else {
 		tmuxChecks(cfg, add)
 	}

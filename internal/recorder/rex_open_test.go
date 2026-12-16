@@ -83,13 +83,14 @@ func newRexFixture(t *testing.T) *rexFixture {
 		}
 		return nil
 	}
-	f.selectTab = func(owner rexOwner) error {
+	f.instance = "original"
+	f.selection = simulatedSelection(func(owner rexOwner) error {
 		f.selections++
 		if r := f.record(t); r.State != "verified" || r.Owner != owner || owner != f.owner || r.rexAttempt != f.launched {
 			t.Error("foreign or unverified selection")
 		}
 		return nil
-	}
+	}, f.owner)
 	return f
 }
 
@@ -116,12 +117,15 @@ func TestRexRaceAndSelection(t *testing.T) {
 		t.Fatal(info.Mode())
 	}
 	before := rexBytes(t, f.file)
-	selectTab := f.selectTab
-	f.selectTab = func(o rexOwner) error { _ = selectTab(o); return context.DeadlineExceeded }
+	send := f.selection.send
+	f.selection.send = func(ctx context.Context, c, s, w string) error {
+		_ = send(ctx, c, s, w)
+		return context.DeadlineExceeded
+	}
 	if !errors.Is(f.open(true), context.DeadlineExceeded) {
 		t.Fatal("lost selection reply")
 	}
-	f.selectTab = selectTab
+	f.selection.send = send
 	catalogOK(t, f.open(true))
 	if f.launches != 1 || f.selections != 2 || !bytes.Equal(before, rexBytes(t, f.file)) {
 		t.Fatal("selection changed ownership")

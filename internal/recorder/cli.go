@@ -60,7 +60,8 @@ const usage = `TrailMix meeting capture, transcription, and notes (macOS 15+)
   trailmix config [show | set KEY VALUE]  Configure notes, workspace, microphone, recap, and transcription.backend
     workspace.backend tmux|rex          Default tmux. Rex needs a running local 1.0.1 server and Neovim.
     workspace.rex_socket PATH           Absolute override; use '' for the standard socket.
-                                        Rex Record creates no tab. Open prints manual directions.
+                                        Rex Record may create a background tab. Select it manually.
+                                        Open restores the note and prints tab directions.
   trailmix status                       Show active or last recording as JSON
   trailmix status --tmux                Short recording label for a tmux status line
   trailmix status --brief --json        Read observer state without repair or history

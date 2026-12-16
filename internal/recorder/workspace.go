@@ -407,6 +407,7 @@ func openNote(p paths, note meetingNote, s *status, explicit bool) error {
 		live = &id
 	}
 	plan, err := planWorkspace(p)
+	plan.repeated = !explicit
 	if err == nil {
 		err = plan.navigate(p, note, explicit, false, live)
 	}
@@ -428,7 +429,7 @@ func navigationError(p paths, note meetingNote, live *writerIdentity, err error)
 		}
 	}
 	var selection *rexSelectionError
-	if errors.As(err, &selection) {
+	if errors.As(err, &selection) || errors.Is(err, errRexLaunchUnknown) {
 		return fmt.Errorf("%s; %w", state, err)
 	}
 	return fmt.Errorf("%s; navigation failed: %w; note: %s; retry with trailmix open --meeting %s", state, err, note.Path, note.ID)

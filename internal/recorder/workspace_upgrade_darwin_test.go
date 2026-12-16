@@ -17,7 +17,7 @@ import (
 	"github.com/cwebley/trailmix/internal/settings"
 )
 
-// Both background gates stay at their installed defaults. A fake writer
+// Simulate rollback with both background gates disabled. A fake writer
 // remains controllable even when Record cannot prepare either editor.
 func TestWorkspaceManualRex(t *testing.T) {
 	f := newRexLab(t)
@@ -27,7 +27,7 @@ func TestWorkspaceManualRex(t *testing.T) {
 		s := testWriter()
 		s.identity.MeetingID, s.status.MeetingID, s.status.Note = n.ID, n.ID, &n
 		closePeer := controlPeer(t, f.p, s.handleControl)
-		err := workspace(f.p, "start")
+		err := recordWorkspace(f.p, s)
 		if err == nil || !strings.Contains(err.Error(), "capture remains recording") || !strings.Contains(err.Error(), "open --meeting "+n.ID) || f.created != i || catalogTree(t, n.Path) != before {
 			t.Fatal("Record did not retain note and writer without launching", err)
 		}

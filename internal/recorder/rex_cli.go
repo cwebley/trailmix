@@ -28,12 +28,16 @@ func (c rexCLI) pinned() bool {
 	if !safeAbsolute(c.binary) || !safeAbsolute(c.endpoint) || strings.ContainsAny(c.endpoint, "\r\n\t") || c.listener == nil || c.localRevision31 == nil {
 		return false
 	}
+	return c.sameListener() && c.localRevision31()
+}
+
+func (c rexCLI) sameListener() bool {
 	info, err := os.Lstat(c.endpoint)
 	if err != nil || info.Mode()&os.ModeSocket == 0 || !os.SameFile(info, c.listener) {
 		return false
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && int(st.Uid) == os.Geteuid() && c.localRevision31()
+	return ok && int(st.Uid) == os.Geteuid()
 }
 
 type rexOutput struct {
@@ -56,14 +60,28 @@ func (c rexCLI) address() string {
 }
 
 func (c rexCLI) call(out any, args ...string) error {
+	return c.guardedCall(nil, out, args...)
+}
+
+func (c rexCLI) guardedCall(current func() bool, out any, args ...string) error {
+	before, after := errLocalRex, errLocalRex
+	if current != nil {
+		before, after = errRexNotSent, errRexUncertain
+	}
 	if !c.pinned() {
-		return errLocalRex
+		return before
 	}
 	home, err := os.MkdirTemp("", "trailmix-rex-")
 	if err != nil {
-		return errLocalRex
+		return before
 	}
 	defer os.RemoveAll(home)
+	// Each probe has its own bound. A slow final guard must not consume
+	// the runner's timeout and turn a safe refusal into a pending launch.
+	deadline := time.Now().Add(2 * time.Second)
+	if !c.pinned() || c.run == nil || current != nil && (!current() || !c.sameListener()) || !time.Now().Before(deadline) {
+		return before
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	address := c.address()
@@ -73,8 +91,12 @@ func (c rexCLI) call(out any, args ...string) error {
 	cmd.WaitDelay = 250 * time.Millisecond
 	var output rexOutput
 	cmd.Stdout = &output
-	if !c.pinned() || c.run == nil || c.run(cmd) != nil || ctx.Err() != nil || output.overflow || !c.pinned() || !decodeCatalog(output.buf.Bytes(), out) {
-		return errLocalRex
+	runErr := c.run(cmd)
+	if current != nil && (errors.Is(runErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+		return errors.Join(after, context.DeadlineExceeded)
+	}
+	if runErr != nil || ctx.Err() != nil || output.overflow || !c.pinned() || !decodeCatalog(output.buf.Bytes(), out) {
+		return after
 	}
 	return nil
 }
@@ -116,9 +138,14 @@ type rexWindow struct {
 	Blocks []string `json:"block_ids"`
 }
 
-func (c rexCLI) create(a rexAttempt, launch []string, dir, session string) (rexWindow, string, error) {
+func (c rexNative) create(a rexAttempt, launch []string, dir string, sibling rexRecord, current, writer func() bool) (rexWindow, string, error) {
 	if err := c.serverStatus(); err != nil {
-		return rexWindow{}, "", err
+		return rexWindow{}, "", errRexNotSent
+	}
+	// --focus=false can still activate the new window in an empty session.
+	session := sibling.Owner.Session
+	if session != "" && !c.live(sibling.rexAttempt, sibling.Owner) || !current() {
+		return rexWindow{}, "", errRexNotSent
 	}
 	args := []string{"new", "trailmix-" + a.Day}
 	if session != "" {
@@ -126,18 +153,36 @@ func (c rexCLI) create(a rexAttempt, launch []string, dir, session string) (rexW
 	}
 	args = append(args, "--shell=none", "-c", dir, "--json", "--")
 	args = append(args, launch...)
+	// Finish slow record, note and peer checks before the final session
+	// snapshot. Only a writer sample and the listener/deadline checks follow.
+	authorize := func() bool {
+		if !current() {
+			return false
+		}
+		pid, err := c.editor(a).Inspect()
+		if err != nil || pid != 0 {
+			return false
+		}
+		if session != "" && !c.activeWindow(session, sibling.Owner.Window) {
+			return false
+		}
+		return writer()
+	}
 	var w rexWindow
 	if session == "" {
 		var result struct {
 			Session string            `json:"session_id"`
 			Windows []json.RawMessage `json:"initial_windows"`
 		}
-		if c.call(&result, args...) != nil || len(result.Windows) != 1 || !decodeCatalog(result.Windows[0], &w) {
+		if err := c.guardedCall(authorize, &result, args...); err != nil {
+			return w, "", err
+		}
+		if len(result.Windows) != 1 || !decodeCatalog(result.Windows[0], &w) {
 			return w, "", errRexUncertain
 		}
 		session = result.Session
-	} else if c.call(&w, args...) != nil {
-		return w, "", errRexUncertain
+	} else if err := c.guardedCall(authorize, &w, args...); err != nil {
+		return w, "", err
 	}
 	if len(w.Blocks) != 1 || session == "" || w.Window == "" || w.Blocks[0] == "" || c.serverStatus() != nil {
 		return w, "", errRexUncertain
@@ -149,15 +194,19 @@ func (c rexCLI) create(a rexAttempt, launch []string, dir, session string) (rexW
 // Use the scoped list, not block inspect: the latter includes API
 // documentation larger than our bounded response buffer.
 func (c rexCLI) member(o rexOwner) bool {
-	if !o.valid() || c.serverStatus() != nil {
+	if !o.valid() || c.serverStatus() != nil || !c.activeWindow(o.Session, o.Window) {
 		return false
 	}
+	return c.terminalMember(o)
+}
+
+func (c rexCLI) activeWindow(id, required string) bool {
 	var session struct {
 		ID      string            `json:"session_id"`
 		Active  string            `json:"active_window_id"`
 		Windows []json.RawMessage `json:"windows"`
 	}
-	if c.call(&session, "session", "inspect", o.Session, "--json") != nil || session.ID != o.Session {
+	if c.call(&session, "session", "inspect", id, "--json") != nil || session.ID != id {
 		return false
 	}
 	seen := map[string]bool{}
@@ -170,9 +219,10 @@ func (c rexCLI) member(o rexOwner) bool {
 		}
 		seen[w.ID] = true
 	}
-	if !seen[o.Window] || !seen[session.Active] {
-		return false
-	}
+	return seen[session.Active] && seen[required]
+}
+
+func (c rexCLI) terminalMember(o rexOwner) bool {
 	var list struct {
 		Blocks []struct {
 			ID                string `json:"block_id"`

@@ -40,6 +40,41 @@ func TestInstalledRexRestoreRejectsUnverifiedServer(t *testing.T) {
 	}
 }
 
+func TestInstalledRexBackground(t *testing.T) {
+	f := newRexLab(t)
+	f.x = backgroundRex(f.x)
+	f.connect()
+	if f.p.workspaceAdapter.selection != nil {
+		t.Fatal("installed client actions")
+	}
+	var first rexOwner
+	for i := range 2 {
+		n := f.note("2020-01-02")
+		s := testWriter()
+		s.identity.MeetingID, s.status.MeetingID, s.status.Note = n.ID, n.ID, &n
+		closePeer := controlPeer(t, f.p, s.handleControl)
+		catalogOK(t, recordWorkspace(f.p, s))
+		r := f.record(n)
+		if r.State != "verified" || f.created != i+1 || f.view != "foreign" {
+			t.Fatal("creation disturbed app or failed")
+		}
+		if i == 0 {
+			first = r.Owner
+		}
+		if r.Owner.Session != first.Session || f.active[first.Session] != first.Window || i == 1 && r.Owner.Window == first.Window {
+			t.Fatal("wrong session or focus")
+		}
+		catalogOK(t, workspace(f.p, "start"))
+		if f.created != i+1 || f.record(n) != r {
+			t.Fatal("repeat launch")
+		}
+		if got := exchangeControl(f.p.socket, &s.identity, controlTimeout); got.Result != "accepted" {
+			t.Fatal(got)
+		}
+		closePeer()
+	}
+}
+
 func TestInstalledRexRoute(t *testing.T) {
 	f := newRexLab(t)
 	f.p.workspaceAdapter = nil

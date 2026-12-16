@@ -320,26 +320,26 @@ func TestNativeRexDaily(t *testing.T) {
 	s.identity.MeetingID, s.status.MeetingID, s.status.Note = a.ID, a.ID, &a
 	controlPeer(t, f.p, s.handleControl)
 	f.fault = "steals focus"
-	if err := workspace(f.p, "start"); err == nil || !strings.Contains(err.Error(), "capture remains recording") || !strings.Contains(err.Error(), "trailmix open --meeting "+a.ID) || f.created != 0 || f.view != "foreign" || f.active[f.view] != "unrelated" {
+	if err := recordWorkspace(f.p, s); err == nil || !strings.Contains(err.Error(), "capture remains recording") || !strings.Contains(err.Error(), "trailmix open --meeting "+a.ID) || f.created != 0 || f.view != "foreign" || f.active[f.view] != "unrelated" {
 		t.Fatal(err)
 	}
 	f.fault = ""
 	f.x.firstBackground = true
 	f.connect()
-	catalogOK(t, workspace(f.p, "start"))
+	catalogOK(t, recordWorkspace(f.p, s))
 	r := f.record(a)
 	if r.State != "verified" || f.view != "foreign" || f.active[f.view] != "unrelated" {
 		t.Fatal("first session disturbed app")
 	}
 	f.lua(r, `_G.note=a.nvim_get_current_buf();a.nvim_buf_set_lines(note,1,2,false,{"dirty"});vim.cmd("hide enew");_G.other=a.nvim_get_current_buf()`)
-	catalogOK(t, workspace(f.p, "start"))
+	catalogOK(t, recordWorkspace(f.p, s))
 	f.lua(r, `assert(a.nvim_get_current_buf()==other)`)
 	later := testWriter()
 	later.identity.MeetingID, later.status.MeetingID, later.status.Note = b.ID, b.ID, &b
 	q := f.p
 	q.socket = f.p.home + "/later.sock"
 	controlPeer(t, q, later.handleControl)
-	if err := workspace(q, "start"); err == nil || !strings.Contains(err.Error(), "background creation disabled") || !strings.Contains(err.Error(), "capture remains recording") || f.created != 1 {
+	if err := recordWorkspace(q, later); err == nil || !strings.Contains(err.Error(), "background creation disabled") || !strings.Contains(err.Error(), "capture remains recording") || f.created != 1 {
 		t.Fatal(err)
 	}
 	f.x.laterBackground = true
@@ -350,7 +350,7 @@ func TestNativeRexDaily(t *testing.T) {
 	}
 	f.active[r.Owner.Session] = r.Owner.Window
 	q.workspaceAdapter = f.p.workspaceAdapter
-	catalogOK(t, workspace(q, "start"))
+	catalogOK(t, recordWorkspace(q, later))
 	second := f.record(b)
 	if second.Owner.Session != r.Owner.Session || second.Owner.Window == r.Owner.Window || f.active[r.Owner.Session] != r.Owner.Window || f.view != "foreign" {
 		t.Fatal("wrong day or focus")
@@ -367,8 +367,7 @@ func TestNativeRexDaily(t *testing.T) {
 }
 
 func TestNativeRexFocusNegativeControl(t *testing.T) {
-	// A false qualification must be observable in the fake app. Production
-	// has no such proof and must keep the background gate off.
+	// A false qualification must be observable in the fake app.
 	f := newRexLab(t)
 	f.fault = "steals focus"
 	f.x.firstBackground = true
@@ -390,8 +389,8 @@ func TestNativeRexReconcile(t *testing.T) {
 		}
 	}
 	f.fault = "timeout"
-	if err := f.open(a, true); err == nil {
-		t.Fatal("accepted lost reply")
+	if err := f.open(a, true); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "may arrive late") || strings.Contains(err.Error(), "retry") {
+		t.Fatal("lost reply", err)
 	}
 	r := f.record(a)
 	if r.State != "pending" {

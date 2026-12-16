@@ -269,7 +269,7 @@ func (p *Panel) preview(a PanelAction) (string, string, string) {
 			return "", "", "Not eligible. Check the preparation, schedule and note."
 		}
 		label = "Record this meeting: " + a.ID + "\n" + c.prep.Schedule.String()
-		label += "\ntmux may open and focus notes. Rex won't create a tab. Use Open separately for Rex."
+		label += "\ntmux may open and focus notes. Rex may create a background tab. Select it manually."
 	}
 	backend := cfg.Transcription.Backend
 	return label + "\nWrite locally. Capture microphone and system audio and send both to " + backend + ".\nAutomatic recap may send notes and transcripts to the configured assistant. Both may charge.", backend, ""

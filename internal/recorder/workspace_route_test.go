@@ -34,6 +34,66 @@ func routedFixture(t *testing.T) (paths, *rexFixture, *session) {
 	return p, f, s
 }
 
+// Exercise the post-launch route with a synthetic active writer. Calling
+// workspace(start) here instead exercises only the repeated-start path.
+func recordWorkspace(p paths, s *session) error {
+	n := *s.status.Note
+	plan, err := planWorkspace(p)
+	if err == nil {
+		err = plan.navigate(p, n, false, false, &s.identity)
+	}
+	if err != nil {
+		return navigationError(p, n, &s.identity, err)
+	}
+	return nil
+}
+
+func TestRexStopDuringFinalValidation(t *testing.T) {
+	p, f, s := routedFixture(t)
+	controlPeer(t, p, s.handleControl)
+	guard, err := navigationLock(p, false)
+	catalogOK(t, err)
+	defer guard.Close()
+	op := p.workspaceAdapter.rexOpen
+	op.prepare = func(a rexAttempt, _ bool, current, _ func() bool) (func(rexAttempt) error, error) {
+		return func(a rexAttempt) error {
+			if !current() {
+				return errRexNotSent
+			}
+			return f.dispatch(a)
+		}, nil
+	}
+	checks := 0
+	current := rexCurrent(p, &s.identity, func() bool {
+		checks++
+		if checks == 3 {
+			if got := exchangeControl(p.socket, &s.identity, controlTimeout); got.Result != "accepted" {
+				t.Fatal(got)
+			}
+		}
+		return validateNote(*s.status.Note) == nil
+	})
+	err = op.locked(context.Background(), p, f.rexBinding, false, guard, current)
+	if !errors.Is(err, stateChanged) || f.launches != 0 || f.selections != 0 || f.record(t).State != "closed" {
+		t.Fatal(err)
+	}
+}
+
+func TestRepeatRexSkipsBusyGuard(t *testing.T) {
+	p, f, s := routedFixture(t)
+	controlPeer(t, p, s.handleControl)
+	guard, err := navigationLock(p, false)
+	catalogOK(t, err)
+	defer guard.Close()
+	catalogOK(t, os.WriteFile(f.file, []byte("broken"), 0600))
+	p.workspaceAdapter.inspect = func(rexRecord) (rexEvidence, error) { t.Fatal("inspected"); return rexEvidence{}, nil }
+	start := time.Now()
+	catalogOK(t, workspace(p, "start"))
+	if time.Since(start) > time.Second || f.launches != 0 || f.selections != 0 {
+		t.Fatal("repeated start waited for navigation")
+	}
+}
+
 func TestRouteActiveAndExplicit(t *testing.T) {
 	p, f, s := routedFixture(t)
 	controlPeer(t, p, s.handleControl)
@@ -41,6 +101,10 @@ func TestRouteActiveAndExplicit(t *testing.T) {
 	a := p.workspaceAdapter
 	a.showNote = func(rexRecord, func() bool) error { shown++; return nil }
 	catalogOK(t, workspace(p, "start"))
+	if f.launches != 0 {
+		t.Fatal("repeat start created a tab")
+	}
+	catalogOK(t, recordWorkspace(p, s))
 	catalogOK(t, workspace(p, "start"))
 	a.inspect = func(rexRecord) (rexEvidence, error) {
 		t.Fatal("status-only start inspected workspace")
@@ -63,7 +127,7 @@ func TestRouteActiveAndExplicit(t *testing.T) {
 	if f.launches != 1 || f.selections != 1 || shown != 1 {
 		t.Fatal("explicit Open did not reuse")
 	}
-	a.selectTab = func(rexOwner) error { return errors.New("app closed") }
+	a.selection.send = func(context.Context, string, string, string) error { return errors.New("app closed") }
 	if err := workspace(p, "open"); err == nil || !strings.Contains(err.Error(), "editor ready; tab selection failed") || strings.Contains(err.Error(), "restore access to the original Rex server") || strings.Contains(err.Error(), "tmux attach") {
 		t.Fatal(err)
 	}
@@ -81,8 +145,8 @@ func TestRexOpenDirections(t *testing.T) {
 	p, f, s := routedFixture(t)
 	controlPeer(t, p, s.handleControl)
 	a := p.workspaceAdapter
-	selectTab := a.selectTab
-	a.selectTab = nil
+	selection := a.selection
+	a.selection = nil
 
 	diagnostic := func(run func() error) string {
 		t.Helper()
@@ -95,6 +159,9 @@ func TestRexOpenDirections(t *testing.T) {
 		data, err := os.ReadFile(file.Name())
 		catalogOK(t, err)
 		return string(data)
+	}
+	if got := diagnostic(func() error { return recordWorkspace(p, s) }); !strings.Contains(got, "tab selection unavailable") || !strings.Contains(got, f.owner.Window) {
+		t.Fatal(got)
 	}
 	if got := diagnostic(func() error { return workspace(p, "start") }); strings.Contains(got, "editor ready") {
 		t.Fatal(got)
@@ -116,10 +183,11 @@ func TestRexOpenDirections(t *testing.T) {
 	if f.selections != 0 {
 		t.Fatal("unexpected selection")
 	}
-	a.selectTab = selectTab
+	a.selection = selection
 	check(diagnostic(active), "requested, visibility unconfirmed")
-	a.selectTab = func(o rexOwner) error {
-		catalogOK(t, selectTab(o))
+	send := selection.send
+	a.selection.send = func(ctx context.Context, c, s, w string) error {
+		catalogOK(t, send(ctx, c, s, w))
 		return errors.Join(context.DeadlineExceeded, errors.New("PRIVATE"))
 	}
 	for _, open := range []func() error{saved, active} {
@@ -159,13 +227,23 @@ func TestRoutePreferredUnavailableAndSwitch(t *testing.T) {
 	}
 	a.tmuxOwner = func(navigation.Target) (func() error, error) { return nil, nil }
 	a.inspect = func(rexRecord) (rexEvidence, error) { return rexEvidence{}, errors.New("server absent") }
-	if err := workspace(p, "start"); err == nil || !strings.Contains(err.Error(), "capture remains recording") || !strings.Contains(err.Error(), f.Path) || !strings.Contains(err.Error(), "open --meeting "+f.ID) || f.launches != 0 {
+	if err := recordWorkspace(p, s); err == nil || !strings.Contains(err.Error(), "capture remains recording") || !strings.Contains(err.Error(), f.Path) || !strings.Contains(err.Error(), "open --meeting "+f.ID) || f.launches != 0 {
 		t.Fatal(err)
 	}
 	a.inspect = f.inspect
 	catalogOK(t, workspace(p, "open"))
 	if f.launches != 1 || f.selections != 1 {
 		t.Fatal("did not open after closure")
+	}
+}
+
+func TestRouteChangedAfterSelection(t *testing.T) {
+	p, f, s := routedFixture(t)
+	controlPeer(t, p, s.handleControl)
+	catalogOK(t, workspace(p, "open"))
+	err := navigationError(p, *s.status.Note, nil, rexChanged(&f.owner))
+	if f.selections != 1 || !errors.Is(err, stateChanged) || !strings.Contains(err.Error(), "may arrive late") || strings.Contains(err.Error(), "retry") {
+		t.Fatal(err)
 	}
 }
 
@@ -196,7 +274,7 @@ func TestRouteClosedEndpoint(t *testing.T) {
 }
 
 func TestRouteTargetedStop(t *testing.T) {
-	for _, stage := range []string{"lookup", "inspect", "reserved", "launched", "shown", "dispatch", "show", "select", "replacement"} {
+	for _, stage := range []string{"lookup", "inspect", "reserved", "launched", "shown", "dispatch", "show", "select", "replacement", "discovery", "reconnect", "foreground"} {
 		t.Run(stage, func(t *testing.T) {
 			p, f, s := routedFixture(t)
 			closePeer := controlPeer(t, p, s.handleControl)
@@ -222,10 +300,28 @@ func TestRouteTargetedStop(t *testing.T) {
 			case "show":
 				a.showNote = func(rexRecord, func() bool) error { hold(); return nil }
 			case "select":
-				a.selectTab = func(rexOwner) error { hold(); return nil }
+				a.selection.send = func(context.Context, string, string, string) error { hold(); return context.DeadlineExceeded }
+			case "foreground":
+				a.selection.invocation = rexForeground{OtherInstance: "browser", Local: true}
+				a.selection.foreground = func(ctx context.Context) func() rexForeground {
+					if _, ok := ctx.Deadline(); !ok {
+						t.Error("unbounded observation")
+					}
+					hold()
+					return func() rexForeground { return a.selection.invocation }
+				}
+			case "discovery", "reconnect":
+				schema := a.selection.schema
+				a.selection.schema = func(ctx context.Context, id string) map[string]string { hold(); return schema(ctx, id) }
 			}
 			done := make(chan error, 1)
-			go func() { done <- workspace(p, "open") }()
+			go func() {
+				if stage == "foreground" {
+					done <- recordWorkspace(p, s)
+					return
+				}
+				done <- workspace(p, "open")
+			}()
 			select {
 			case <-entered:
 			case err := <-done:
@@ -238,7 +334,7 @@ func TestRouteTargetedStop(t *testing.T) {
 				close(release)
 				t.Fatal(got)
 			}
-			if stage == "replacement" {
+			if stage == "replacement" || stage == "reconnect" {
 				closePeer()
 				next := testWriter()
 				next.status = s.status
@@ -248,6 +344,12 @@ func TestRouteTargetedStop(t *testing.T) {
 			close(release)
 			err := <-done
 			if !errors.Is(err, stateChanged) || strings.Contains(err.Error(), "restore access to the original Rex server") || strings.Contains(err.Error(), "capture remains") || f.selections != 0 || f.launches > 1 {
+				t.Fatal(err)
+			}
+			if stage == "dispatch" && (f.launches != 1 || f.record(t).State != "pending" || !strings.Contains(err.Error(), "may arrive late") || strings.Contains(err.Error(), "retry")) {
+				t.Fatal(err)
+			}
+			if stage == "select" && (!errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "may arrive late") || strings.Contains(err.Error(), "retry")) {
 				t.Fatal(err)
 			}
 			if stage == "reserved" && f.record(t).State != "closed" {
