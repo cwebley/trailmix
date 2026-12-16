@@ -10,10 +10,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
+	"unicode/utf8"
 
 	"github.com/cwebley/trailmix/internal/cliout"
-	"github.com/cwebley/trailmix/internal/meeting"
 )
 
 type Settings struct {
@@ -120,6 +119,9 @@ func (a Assistant) Validate() error {
 			return errors.New("assistant.command contains a NUL byte")
 		}
 	}
+	if program := a.Command[0]; strings.ContainsRune(program, filepath.Separator) && !filepath.IsAbs(program) {
+		return errors.New("assistant.command executable must be an absolute path or a PATH command")
+	}
 	if a.Format != "markdown" && a.Format != "opencode-json" {
 		return errors.New("assistant.format must be markdown or opencode-json")
 	}
@@ -160,6 +162,18 @@ func Read() (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		err = checkMissing(path)
+		data = nil
+	}
+	if err != nil {
+		return Settings{}, err
+	}
+	return decode(path, data)
+}
+
+func decode(path string, data []byte) (Settings, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return Settings{}, err
@@ -169,25 +183,22 @@ func Read() (Settings, error) {
 		Format:  "opencode-json", TimeoutSeconds: 180,
 	}, Terminal: Terminal{Command: slices.Clone(DefaultTerminalCommand), Focus: "auto"}, Recap: Recap{Enabled: true, AutoName: true},
 		Transcription: Transcription{Backend: BackendOpenAI}}
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return s, err
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		if err := checkMissing(path); err != nil {
-			return Settings{}, err
-		}
-	} else {
+	if data != nil {
 		if !validSettingsJSON(data) {
 			return Settings{}, fmt.Errorf("invalid settings in %s: expected one object without duplicate keys or null values", path)
 		}
 		decoder := json.NewDecoder(strings.NewReader(string(data)))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&s); err != nil {
-			return Settings{}, fmt.Errorf("invalid settings in %s: %w", path, err)
+			return Settings{}, fmt.Errorf("invalid settings in %s: unknown field or invalid value", path)
 		}
 		if w := s.Workspace; w != nil && (w.Version != 1 || w.Backend != "tmux") {
 			return Settings{}, errors.New("workspace requires version 1 and backend tmux")
+		}
+	}
+	for _, value := range []string{s.NotesRoot, s.Template, s.Microphone} {
+		if !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+			return Settings{}, errors.New("invalid settings text")
 		}
 	}
 	if !filepath.IsAbs(s.NotesRoot) || (s.Template != "" && !filepath.IsAbs(s.Template)) {
@@ -220,79 +231,59 @@ func Run(args []string) error {
 	if len(args) != 3 || args[0] != "set" {
 		return errors.New("usage: trailmix config [show | set notes_root|template|microphone|assistant.command|assistant.format|assistant.timeout_seconds|terminal.command|terminal.focus|recap.enabled|recap.auto_name|transcription.backend VALUE]; commands are JSON arrays")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	p, err := Propose(Edit{Key: args[1], Value: args[2]})
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		return err
+	return p.Apply()
+}
+
+// Edit uses the same keys and value syntax as config set.
+type Edit struct{ Key, Value string }
+
+func (e Edit) parse() (any, error) {
+	value := e.Value
+	if !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+		return nil, errors.New("invalid setting text")
 	}
-	s, err := Read()
-	if err != nil {
-		return err
-	}
-	value := args[2]
-	switch args[1] {
+	switch e.Key {
 	case "notes_root", "template":
-		if value == "" && args[1] == "notes_root" {
-			return errors.New("notes_root cannot be empty")
-		}
-		if value != "" {
-			value, err = absolute(value)
-			if err != nil {
-				return err
+		if value == "" {
+			if e.Key == "notes_root" {
+				return nil, errors.New("notes_root cannot be empty")
 			}
+			return "", nil
 		}
-		if args[1] == "notes_root" {
-			s.NotesRoot = value
-		} else {
-			s.Template = value
-		}
-	case "microphone":
-		s.Microphone = value
-	case "transcription.backend":
-		s.Transcription.Backend = value
-	case "assistant.command":
-		if err := json.Unmarshal([]byte(value), &s.Assistant.Command); err != nil {
-			return fmt.Errorf("assistant.command: %w", err)
-		}
-	case "assistant.format":
-		s.Assistant.Format = value
-	case "assistant.timeout_seconds":
-		s.Assistant.TimeoutSeconds, err = strconv.Atoi(value)
+		resolved, err := absolute(value)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		// Expansion can introduce bytes from HOME or the working directory
+		// that encoding/json would silently replace before validation.
+		if !utf8.ValidString(resolved) {
+			return nil, errors.New("invalid settings path text")
+		}
+		return resolved, nil
+	case "microphone", "transcription.backend", "assistant.format", "terminal.focus":
+		return value, nil
+	case "assistant.command", "terminal.command":
+		var argv []string
+		if !validSettingsJSON([]byte(`{"command":`+value+`}`)) || json.Unmarshal([]byte(value), &argv) != nil {
+			return nil, fmt.Errorf("%s must be a JSON array of strings", e.Key)
+		}
+		return argv, nil
+	case "assistant.timeout_seconds":
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			return nil, errors.New("assistant.timeout_seconds must be an integer")
+		}
+		return n, nil
 	case "recap.enabled", "recap.auto_name":
 		if value != "true" && value != "false" {
-			return fmt.Errorf("%s must be true or false", args[1])
+			return nil, fmt.Errorf("%s must be true or false", e.Key)
 		}
-		if args[1] == "recap.enabled" {
-			s.Recap.Enabled = value == "true"
-		} else {
-			s.Recap.AutoName = value == "true"
-		}
-	case "terminal.command":
-		if err := json.Unmarshal([]byte(value), &s.Terminal.Command); err != nil {
-			return fmt.Errorf("terminal.command: %w", err)
-		}
-	case "terminal.focus":
-		s.Terminal.Focus = value
+		return value == "true", nil
 	default:
-		return fmt.Errorf("unknown setting %q", args[1])
+		return nil, errors.New("unknown setting")
 	}
-	if err := s.Assistant.Validate(); err != nil {
-		return err
-	}
-	if err := s.Terminal.Validate(); err != nil {
-		return err
-	}
-	if err := s.Transcription.Validate(); err != nil {
-		return err
-	}
-	return meeting.WriteJSON(path, s)
 }

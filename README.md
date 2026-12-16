@@ -326,6 +326,10 @@ trailmix config set microphone 'ID'   # Pin an ID from trailmix devices
 
 Settings use `$XDG_CONFIG_HOME/trailmix/settings.json`, falling back to `~/.config/trailmix/settings.json` if XDG is unset or relative. Credentials remain separate. CLI-set note and template paths become absolute immediately, including `~/` expansion. An unavailable pinned microphone is an error; TrailMix never substitutes another device or changes macOS audio settings. `record --mic ID` overrides the setting, and `record --mic ''` explicitly chooses the system default.
 
+`config set` validates the entire file and changes only the requested setting. It won't rewrite a linked file, write through a linked configuration directory or replace read-only settings. It also refuses paths with extra macOS access grants, inheritable ACL restrictions or rules that prevent cleanup of temporary files. If you manage dotfiles elsewhere, edit the source there and run `trailmix config show` locally to check the result. That output includes command arguments. Keep secrets out of settings.
+
+TrailMix writers share `settings.json.lock`. Pause external editors and dotfile syncing during a write. If the file changes or TrailMix can't confirm the save, check the current file before trying again. Older strict readers reject unknown fields, including `workspace` on versions that predate it. You don't need that field for tmux.
+
 Templates are copied into new notes with only `{{date}}` and `{{time}}` substitutions. TrailMix adds `<!-- trailmix: meeting <stable-id> -->` to each note. Keep this marker when editing headings. The template is never opened as the meeting note or overwritten. Notes remain ordinary Markdown; recording and transcript metadata stays in TrailMix storage.
 
 ### Neovim companion

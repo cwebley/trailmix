@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -54,7 +55,7 @@ func checkMissing(path string) error {
 // encoding/json merges duplicate fields and treats null as a no-op for
 // defaulted scalars. Check the shape before decoding over legacy defaults.
 func validSettingsJSON(data []byte) bool {
-	if !utf8.Valid(data) {
+	if !utf8.Valid(data) || !pairedEscapes(data) {
 		return false
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
@@ -63,6 +64,33 @@ func validSettingsJSON(data []byte) bool {
 	}
 	_, err := d.Token()
 	return err == io.EOF
+}
+
+// encoding/json silently replaces unpaired UTF-16 escapes with U+FFFD.
+// Skip escaped backslashes. The decoder checks the rest of the syntax.
+func pairedEscapes(data []byte) bool {
+	for i := 0; i+5 < len(data); i++ {
+		if data[i] != '\\' {
+			continue
+		}
+		i++
+		if data[i] != 'u' {
+			continue
+		}
+		code, _ := strconv.ParseUint(string(data[i+1:i+5]), 16, 16)
+		if code < 0xd800 || code > 0xdfff {
+			continue
+		}
+		if code >= 0xdc00 || i+11 > len(data) || string(data[i+5:i+7]) != `\u` {
+			return false
+		}
+		low, _ := strconv.ParseUint(string(data[i+7:i+11]), 16, 16)
+		if low < 0xdc00 || low > 0xdfff {
+			return false
+		}
+		i += 10
+	}
+	return true
 }
 
 func settingsObject(d *json.Decoder) bool {
