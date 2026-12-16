@@ -59,6 +59,10 @@ func TestMeetingWorkspaceIntegration(t *testing.T) {
 	openLog := filepath.Join(p.home, "open.log")
 	write(filepath.Join(bin, "open"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> "+quote(openLog)+"\n", 0700)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOME", p.home)
+	t.Setenv("LC_ALL", "en_US.UTF-8")
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(p.home, "cache"))
+	t.Setenv("TRAILMIX_TMUX_CLIENT", "")
 	t.Setenv("TRAILMIX_HOME", p.home)
 	t.Setenv("TRAILMIX_CAPTURE_HELPER", p.helper)
 	t.Setenv("TRAILMIX_TEST_HELPER", "normal")
@@ -182,6 +186,11 @@ func TestMeetingWorkspaceIntegration(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
+	for key, want := range map[string]string{"TRAILMIX_CLI": cli, "TRAILMIX_HOME": p.home, "XDG_CONFIG_HOME": os.Getenv("XDG_CONFIG_HOME")} {
+		if got := remote("$" + key); got != want {
+			t.Fatalf("%s = %q, want %q", key, got, want)
+		}
+	}
 	other := filepath.Join(p.home, "other.md")
 	remote("execute('edit " + other + "')")
 	remote("setline(1, 'unsaved unrelated text')")
@@ -265,6 +274,15 @@ func TestMeetingWorkspaceIntegration(t *testing.T) {
 	if !strings.Contains(string(out), second.MeetingID) {
 		t.Fatalf("latest meeting lost after low-level record: %s", out)
 	}
+	oldPane := ""
+	for _, line := range strings.Split(panes(), "\n") {
+		if strings.Contains(line, second.MeetingID) {
+			oldPane = strings.Fields(line)[0]
+		}
+	}
+	if oldPane == "" {
+		t.Fatal("missing second meeting pane")
+	}
 	// A restarted server may recycle pane/window IDs. An unrelated target with
 	// those IDs must not be adopted as the meeting's editor.
 	if err := exec.Command(tmux, "-S", socket, "kill-server").Run(); err != nil {
@@ -282,7 +300,20 @@ func TestMeetingWorkspaceIntegration(t *testing.T) {
 	if data, err := exec.Command(tmux, "-S", socket, "-f", "/dev/null", "new-session", "-d", "-s", "unrelated", "/bin/sleep", "300").CombinedOutput(); err != nil {
 		t.Fatalf("restart: %v %s", err, data)
 	}
+	for i := 0; i < 10; i++ {
+		created, err := exec.Command(tmux, "-S", socket, "new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "=unrelated:", "/bin/sleep", "300").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(string(created)) == oldPane {
+			break
+		}
+	}
 	require("open")
+	selected, err := exec.Command(tmux, "-S", socket, "list-clients", "-F", "#{client_session}").Output()
+	if err != nil || strings.TrimSpace(string(selected)) != second.Note.Session || !strings.Contains(panes(), oldPane+" sleep ") {
+		t.Fatalf("foreign pane selected or replaced: %q %v %s", selected, err, panes())
+	}
 	if count := strings.Count(panes(), second.MeetingID); count != 1 {
 		t.Fatalf("recycled tmux IDs lost note: %s", panes())
 	}
@@ -317,6 +348,37 @@ func TestMeetingWorkspaceIntegration(t *testing.T) {
 	if err := json.Unmarshal(require("status"), &historical); err != nil || historical.Live || historical.MeetingID != third.MeetingID {
 		t.Fatalf("historical state: %+v %v", historical, err)
 	}
+	// Without a client, an invalid launch command must fail before capture.
+	if err := exec.Command(tmux, "-S", socket, "detach-client", "-s", third.Note.Session).Run(); err != nil {
+		t.Fatal(err)
+	}
+	require("config", "set", "terminal.command", `["missing-fixture-terminal"]`)
+	before, _ := filepath.Glob(filepath.Join(root, "*", "*.md"))
+	if out, err := run("start"); err == nil || !strings.Contains(string(out), "terminal.command: missing-fixture-terminal is required") {
+		t.Fatalf("preflight: %v %s", err, out)
+	}
+	after, _ := filepath.Glob(filepath.Join(root, "*", "*.md"))
+	if len(after) != len(before) {
+		t.Fatal("failed preflight created note")
+	}
+	var unchanged status
+	if err := json.Unmarshal(require("status"), &unchanged); err != nil || unchanged.Live || unchanged.MeetingID != third.MeetingID {
+		t.Fatalf("failed preflight replaced recording: %+v %v", unchanged, err)
+	}
+	// A successful launch that never attaches must leave the writer running.
+	write(filepath.Join(bin, "no-attach"), "#!/bin/sh\nexit 0\n", 0700)
+	require("config", "set", "terminal.command", `["no-attach"]`)
+	out, err = run("start")
+	unattached := awaitStatus(t, p, func(s status) bool { return s.State == "recording" })
+	if err == nil || unattached.Note == nil || !strings.Contains(string(out), "capture remains recording") || !strings.Contains(string(out), "terminal did not attach to "+unattached.Note.Session) || !strings.Contains(string(out), unattached.Note.Path) {
+		t.Fatalf("attach failure: %v %s", err, out)
+	}
+	require("config", "set", "terminal.command", `["alacritty", "-e", "{tmux}", "attach-session", "-t", "{target}"]`)
+	require("open")
+	if strings.Count(panes(), unattached.MeetingID) != 1 {
+		t.Fatalf("attach retry: %s", panes())
+	}
+	require("stop")
 	write(filepath.Join(bin, "nvim"), "#!/bin/sh\nexit 1\n", 0700)
 	if out, err := run("start"); err == nil || !strings.Contains(string(out), "capture remains recording") {
 		t.Fatalf("editor failure lost capture: %v %s", err, out)

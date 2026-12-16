@@ -235,8 +235,9 @@ echo '{"type":"stopped"}'
 }
 
 func TestStopDuringNavigation(t *testing.T) {
-	for _, stage := range []string{"tmux", "editor", "focus"} {
-		t.Run(stage, func(t *testing.T) {
+	for _, name := range []string{"tmux", "editor", "focus", "targeted-editor", "targeted-focus"} {
+		t.Run(name, func(t *testing.T) {
+			stage, targeted := strings.CutPrefix(name, "targeted-")
 			p, run := startFixture(t)
 			script := func(name, body string) {
 				t.Helper()
@@ -277,9 +278,19 @@ echo '{"type":"stopped"}'`)
 			if _, err := run("retry", "--output", active.Directory); err == nil {
 				t.Fatal("retry raced active capture")
 			}
-			out, err := run("stop")
-			if err != nil || !strings.Contains(out, "stopped") {
-				t.Fatal(out, err)
+			if targeted {
+				owner := exchangeControl(p.socket, nil, controlTimeout)
+				if !owner.valid() || owner.MeetingID != active.MeetingID {
+					t.Fatal(owner)
+				}
+				if got := exchangeControl(p.socket, &owner.writerIdentity, controlTimeout); got.Result != "accepted" {
+					t.Fatal(got)
+				}
+			} else {
+				out, err := run("stop")
+				if err != nil || !strings.Contains(out, "stopped") {
+					t.Fatal(out, err)
+				}
 			}
 			barrierFile(t, p.home+"/eof")
 			putCatalog(t, p.home+"/release", "")

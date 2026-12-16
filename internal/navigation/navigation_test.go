@@ -26,6 +26,7 @@ func TestEditorLoadsConfiguration(t *testing.T) {
 	if err != nil {
 		t.Skip("nvim is not installed")
 	}
+	t.Setenv("LC_ALL", "en_US.UTF-8")
 	for _, mode := range []string{"unset", "empty", "explicit", "slow-start", "early-rpc"} {
 		t.Run(mode, func(t *testing.T) {
 			// Keep Unix socket paths short, including on macOS.
@@ -98,7 +99,7 @@ vim.keymap.set("n", "<leader>mt", ":echo 'fixture timestamp'<CR>")
 			n := &Navigator{tmux: tmuxWrapper, nvim: nvimWrapper, home: home}
 			note := Target{ID: "config-fixture", Path: filepath.Join(home, "notes", "meeting.md"), Session: "trailmix-fixture", Window: "meeting"}
 			write(note.Path, "<!-- trailmix: meeting "+note.ID+" -->\n", 0600)
-			target, err := n.editor(note)
+			target, err := n.workspace.editor(n, note)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -250,8 +251,13 @@ func TestLaunchedTerminalAttachesToTheSelectedServer(t *testing.T) {
 	}
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 	for name, script := range map[string]string{
-		"nvim":          "#!/bin/sh\nexec " + quote(nvim) + " -u NONE --noplugin -i NONE \"$@\"\n",
-		"fake-terminal": "#!/bin/sh\nexec " + quote(self) + " trailmix-test-terminal \"$@\"\n",
+		"nvim": "#!/bin/sh\nexec " + quote(nvim) + " -u NONE --noplugin -i NONE \"$@\"\n",
+		"fake-terminal": `#!/bin/sh
+[ "$1" = "$HOME/notes with spaces" ] && [ "$2" = 'literal ; $HOME' ] || exit 1
+[ -z "${TMUX+x}${TMUX_PANE+x}" ] || exit 1
+shift 2
+exec ` + quote(self) + ` trailmix-test-terminal "$@"
+`,
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0700); err != nil {
 			t.Fatal(err)
@@ -259,6 +265,12 @@ func TestLaunchedTerminalAttachesToTheSelectedServer(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+filepath.Dir(tmux)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("HOME", home)
+	t.Setenv("LC_ALL", "en_US.UTF-8")
+	for _, key := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} {
+		t.Setenv(key, filepath.Join(home, key))
+	}
+	t.Setenv("TMUX", "")
+	t.Setenv("TRAILMIX_TMUX_CLIENT", "")
 	t.Setenv("TERM", "xterm-256color")
 	// Isolate the default server too, so a wrong attach cannot reach a real one.
 	t.Setenv("TMUX_TMPDIR", filepath.Join(home, "default"))
@@ -271,12 +283,16 @@ func TestLaunchedTerminalAttachesToTheSelectedServer(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = exec.Command(tmux, "-S", socket, "kill-server").Run() })
 	t.Setenv("TMUX", socket+",1,0")
-	t.Setenv("TMUX_PANE", "")
-	n, err := Preflight(home, settings.Terminal{Command: []string{"fake-terminal", "{tmux}", "attach-session", "-t", "{target}"}, Focus: "none"})
+	t.Setenv("TMUX_PANE", "%0")
+	term := settings.Terminal{Command: []string{"fake-terminal", "{dir}", "literal ; $HOME", "{tmux}", "attach-session", "-t", "{target}"}, Focus: "none"}
+	n, err := Preflight(home, term)
 	if err != nil {
 		t.Fatal(err)
 	}
-	note := Target{ID: "server-fixture", Path: filepath.Join(home, "meeting.md"), Session: "trailmix-server", Window: "meeting"}
+	note := Target{ID: "server-fixture", Path: filepath.Join(home, "notes with spaces", "meeting.md"), Session: "trailmix-server", Window: "meeting"}
+	if err := os.Mkdir(filepath.Dir(note.Path), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(note.Path, []byte("<!-- trailmix: meeting "+note.ID+" -->\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -286,5 +302,55 @@ func TestLaunchedTerminalAttachesToTheSelectedServer(t *testing.T) {
 	out, err := exec.Command(tmux, "-S", socket, "list-clients", "-F", "#{client_session}").Output()
 	if err != nil || !strings.Contains(string(out), note.Session) {
 		t.Fatalf("no client attached to the meeting on the selected server: %v %q", err, out)
+	}
+	// Put both clients on the same pane. Explicitly choose the client that
+	// would lose by activity, then remove the hint before opening.
+	query := func(args ...string) string {
+		t.Helper()
+		text, err := run(tmux, append([]string{"-S", socket}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	query("switch-client", "-t", "elsewhere")
+	t.Setenv("TMUX", "")
+	peer := exec.Command(tmux, "-S", socket, "attach-session", "-t", "elsewhere")
+	tty, err := pty.Start(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, tty) }()
+	t.Cleanup(func() { tty.Close(); _ = peer.Process.Kill(); _ = peer.Wait() })
+	t.Setenv("TMUX", socket+",1,0")
+	var clients []client
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		clients, err = n.workspace.clients(n)
+		if err != nil || time.Now().After(deadline) {
+			t.Fatalf("shared clients: %+v %v", clients, err)
+		}
+		if len(clients) == 2 && clients[0].session == "elsewhere" && clients[1].session == "elsewhere" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Setenv("TRAILMIX_TMUX_CLIENT", clients[1].name)
+	selected, err := Preflight(home, term)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRAILMIX_TMUX_CLIENT", "")
+	query("rename-window", "-t", "="+note.Session+":", "renamed")
+	for i := 0; i < 2; i++ {
+		if err := selected.Open(note); err != nil {
+			t.Fatal(err)
+		}
+		got := query("list-clients", "-F", "#{client_name}:#{client_session}")
+		if !strings.Contains(got, clients[1].name+":"+note.Session) || !strings.Contains(got, clients[0].name+":elsewhere") {
+			t.Fatal(got)
+		}
+	}
+	if got := query("list-panes", "-s", "-t", "="+note.Session, "-F", "#{window_name}:#{@trailmix_meeting}:#{@trailmix_note}"); got != "renamed:"+note.ID+":"+note.Path {
+		t.Fatal(got)
 	}
 }
