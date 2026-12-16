@@ -45,6 +45,17 @@ func SelectRestore(home string, note Target) (RestoreTarget, error) {
 	return target, nil
 }
 
+// SelectManagedRestore requires an independently verified workspace owner.
+// Inventory still has to identify that same listener and loaded buffer.
+func SelectManagedRestore(home string, note Target, socket string, pid int) (RestoreTarget, error) {
+	s, err := (&Navigator{home: home}).inventory(note, false)
+	if err != nil || s.unsafe || s.Conflict || s.Loaded != 1 || s.endpoints[socket] != pid || s.editor.pid != pid || s.editor.buffer <= 0 || s.editor.tick <= 0 {
+		return RestoreTarget{}, errEditor
+	}
+	s.editor.socket = socket
+	return s.editor, nil
+}
+
 // Send only selectors and hashes over argv. Neovim verifies the exact saved
 // bytes and the changedtick in the same callback as the undoable edit.
 func (t RestoreTarget) Restore(note Target, latest, digest, noteDigest string) error {

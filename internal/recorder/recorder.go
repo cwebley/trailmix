@@ -63,6 +63,7 @@ type status struct {
 }
 
 type paths struct {
+	workspaceAdapter       *rexAdapter // nil until native Rex is qualified
 	handoff                net.Conn
 	home, socket, helper   string
 	transcribe             bool

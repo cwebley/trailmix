@@ -171,6 +171,39 @@ func TestMeetingWorkspaceIntegration(t *testing.T) {
 	if count := strings.Count(panes(), first.MeetingID); count != 1 {
 		t.Fatalf("duplicate editor targets: %s", panes())
 	}
+	t.Run("legacy writer reopen", func(t *testing.T) {
+		legacy := p
+		legacy.socket = p.home + "/legacy.sock"
+		controlPeer(t, legacy, func(c net.Conn) {
+			var req map[string]string
+			if json.NewDecoder(c).Decode(&req) != nil {
+				return
+			}
+			switch req["command"] {
+			case "status":
+				_ = json.NewEncoder(c).Encode(first)
+			case probeVerb:
+				fmt.Fprintln(c, legacyRejection)
+			default:
+				t.Error("unexpected control command")
+			}
+		})
+		for _, command := range []string{"open", "start"} {
+			catalogOK(t, exec.Command(tmux, "-S", socket, "switch-client", "-t", "elsewhere").Run())
+			catalogOK(t, workspace(legacy, command))
+			selected, err := exec.Command(tmux, "-S", socket, "list-clients", "-F", "#{client_session}").Output()
+			if err != nil || strings.TrimSpace(string(selected)) != first.Note.Session || strings.Count(panes(), first.MeetingID) != 1 {
+				t.Fatal("legacy reopen", err, string(selected))
+			}
+		}
+		guard, err := navigationLock(legacy, false)
+		catalogOK(t, err)
+		defer guard.Close()
+		legacy.reservation = "no-wait"
+		if err := workspace(legacy, "open"); err == nil || !strings.Contains(err.Error(), "check trailmix status") || strings.Contains(err.Error(), "capture remains") {
+			t.Fatal(err)
+		}
+	})
 	// Reusing an editor must restore the note even after :edit, without losing
 	// unsaved text in the unrelated buffer.
 	editorData, err := exec.Command(tmux, "-S", socket, "list-panes", "-a", "-F", "#{@trailmix_editor}").Output()
@@ -340,7 +373,8 @@ func TestMeetingWorkspaceIntegration(t *testing.T) {
 	}
 	// Focus failure occurs after successful capture and is recoverable through open.
 	write(filepath.Join(bin, "aerospace"), "#!/bin/sh\nexit 1\n", 0700)
-	if out, err := run("start"); err == nil || !strings.Contains(string(out), "capture remains recording") {
+	if out, err := run("start"); err == nil || !strings.Contains(string(out), "capture remains recording") ||
+		!strings.Contains(string(out), "tmux target selected; desktop focus failed") || strings.Contains(string(out), "editor ready") {
 		t.Fatalf("focus failure: %v %s", err, out)
 	}
 	third := awaitStatus(t, p, func(s status) bool { return s.State == "recording" })

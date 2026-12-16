@@ -160,7 +160,8 @@ func startPrepared(p paths, consent startConsent) error {
 	if err != nil {
 		return err
 	}
-	cfg, nav, err := workspacePreflight(p)
+	plan, err := workspacePreflight(p, candidate.prep)
+	cfg := plan.cfg
 	if err != nil {
 		return err
 	}
@@ -203,11 +204,11 @@ func startPrepared(p paths, consent startConsent) error {
 	}
 	err = r.checkNote()
 	if err == nil {
-		err = navigateCurrent(p, nav, *s.Note, &s)
+		err = plan.navigate(p, *s.Note, false, false, &a.identity)
 	}
 	if err != nil {
 		// Stop or a replacement writer may have won during navigation.
-		return fmt.Errorf("navigation failed: %w; note: %s; tmux attach -t %s; check trailmix status before open or stop", err, r.Path, s.Note.Session)
+		return navigationError(p, *s.Note, &a.identity, err)
 	}
 	return nil
 }

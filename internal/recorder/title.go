@@ -222,6 +222,13 @@ func titleMeetingGuardedContext(ctx context.Context, p paths, id, rawTitle strin
 	if err := validateNote(before); err != nil {
 		return result, err
 	}
+	owner, err := routeRecord(navigationGuard, binding(p.home, before))
+	if err != nil {
+		return result, err
+	}
+	if owner.outstanding() {
+		return result, errors.New("verify closure of the Rex editor before changing the title; save and close it, then retry Open to confirm closure")
+	}
 	original, err := readTitleFile(before.Path)
 	if err != nil {
 		return result, err
@@ -291,6 +298,19 @@ func titleMeetingGuardedContext(ctx context.Context, p paths, id, rawTitle strin
 	if err != nil {
 		return result, err
 	}
+	if owner.State == "closed" && before.Path != after.Path {
+		file, readErr := readTitleFile(filepath.Join(p.home, owner.file()))
+		expected, encodeErr := owner.encode()
+		if readErr != nil || encodeErr != nil || !bytes.Equal(file.data, expected) {
+			return result, errRexRecord
+		}
+		owner.Path = after.Path
+		data, encodeErr := owner.encode()
+		if encodeErr != nil || len(data) > rexLimit {
+			return result, errRexRecord
+		}
+		updates = append(updates, titleUpdate{file, data})
+	}
 	var created, deleted []titleFile
 	var replaced []titleReplacement
 	navigationAttempted := false
@@ -359,6 +379,9 @@ func titleMeetingGuardedContext(ctx context.Context, p paths, id, rawTitle strin
 	}
 	if err = ctx.Err(); err != nil {
 		return result, err
+	}
+	if now, readErr := routeRecord(navigationGuard, binding(p.home, after)); readErr != nil || now != owner {
+		return result, errRexRecord
 	}
 	navigationAttempted = true
 	if err = retitle(p.home, before.Target, after.Target); err != nil {

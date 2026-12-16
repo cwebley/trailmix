@@ -121,7 +121,8 @@ func TestHistoricalCLI(t *testing.T) {
 	catalogOK(t, err)
 	root, err := filepath.Abs("../..")
 	catalogOK(t, err)
-	socket := p.home + "/e-fixture.sock"
+	nonce := meeting.NewID()
+	socket := p.home + "/e-" + nonce + ".sock"
 	editor := exec.Command(nvim, "--clean", "--headless", "-n", "-i", "NONE", "--listen", socket, "--cmd", `lua vim.opt.runtimepath:prepend(vim.env.FIXTURE_ROOT); require("trailmix.recap").setup({recap_on_stop=false})`, n.Path)
 	editor.Dir = p.home
 	editor.Env = []string{"HOME=" + p.home, "TRAILMIX_HOME=" + p.home, "FIXTURE_ROOT=" + root, "PATH=" + bin}
@@ -207,6 +208,45 @@ esac
 	if !strings.Contains(before, "Unsaved rough") {
 		t.Fatal(before)
 	}
+	t.Run("verified Rex restore", func(t *testing.T) {
+		t.Setenv("HOME", p.home)
+		t.Setenv("PATH", bin)
+		t.Setenv("TRAILMIX_HOME", p.home)
+		f := newRexFixture(t)
+		b := binding(p.home, n)
+		b.Endpoint = p.home + "/server.sock"
+		f.owner.Editor.PID = editor.Process.Pid
+		f.launched = rexAttempt{b, nonce, socket}
+		record := rexRecord{Version: 1, State: "verified", rexAttempt: f.launched, Owner: f.owner}
+		data, err := record.encode()
+		catalogOK(t, err)
+		path := filepath.Join(p.home, b.file())
+		catalogOK(t, os.WriteFile(path, data, 0600))
+		defer os.Remove(path)
+		route := p
+		a := &rexAdapter{endpoint: b.Endpoint}
+		route.workspaceAdapter = a
+		apply := func() error { return savedRecapCommand(route, []string{"apply", n.ID}) }
+		a.inspect = func(r rexRecord) (rexEvidence, error) {
+			changed := v
+			changed.Markdown += "Changed during selection\n"
+			catalogOK(t, meeting.WriteJSON(latest, changed))
+			return f.inspect(r)
+		}
+		if err := apply(); err != stateChanged || lines() != before {
+			t.Fatal("changed input", err)
+		}
+		catalogOK(t, meeting.WriteJSON(latest, v))
+		a.inspect = f.inspect
+		catalogOK(t, apply())
+		if !strings.Contains(lines(), "Saved only") || !strings.Contains(lines(), "Unsaved rough") {
+			t.Fatal(lines())
+		}
+		rpc(`execute('hide buffer 1 | undo | hide enew')`)
+		if lines() != before || string(readTitleTest(t, n.Path)) != body {
+			t.Fatal("restore changed disk or lost undo")
+		}
+	})
 	rpc(`setbufvar(1,'trailmix_recap_swap_pending',1)`)
 	refuse("recap", "apply", n.ID)
 	rpc(`luaeval('vim.api.nvim_buf_del_var(1, "trailmix_recap_swap_pending")')`)

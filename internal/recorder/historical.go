@@ -15,7 +15,6 @@ import (
 	"github.com/cwebley/trailmix/internal/cliout"
 	"github.com/cwebley/trailmix/internal/meeting"
 	"github.com/cwebley/trailmix/internal/navigation"
-	"github.com/cwebley/trailmix/internal/settings"
 	"golang.org/x/term"
 )
 
@@ -121,15 +120,11 @@ func exactSavedNote(home, id string, requireTmux bool) (meetingNote, string, err
 }
 
 func openHistorical(p paths, id string) error {
-	note, _, err := historicalNote(p.home, id)
+	note, _, err := exactSavedNote(p.home, id, false)
 	if err != nil {
 		return err
 	}
-	cfg, err := settings.Read()
-	if err != nil {
-		return err
-	}
-	nav, err := navigation.Preflight(p.home, cfg.Terminal)
+	plan, err := planWorkspace(p)
 	if err != nil {
 		return err
 	}
@@ -138,14 +133,8 @@ func openHistorical(p paths, id string) error {
 		return err
 	}
 	defer guard.Close()
-	current, _, err := historicalNote(p.home, id)
-	if err != nil || current != note {
-		return stateChanged
-	}
-	// Share the existing nonblocking navigation guard with plain open and
-	// start. A separate historical lock would allow duplicate editor launches.
-	if err := navigate(p, nav.WithValidatedNote(current.Path), note); err != nil {
-		return fmt.Errorf("navigation_failed: retry open --meeting %s: %w", id, err)
+	if err := plan.navigate(p, note, true, true, nil); err != nil {
+		return fmt.Errorf("navigation_failed: %w; note: %s; retry with trailmix open --meeting %s", err, note.Path, id)
 	}
 	return cliout.JSON(note, false)
 }
@@ -165,7 +154,7 @@ type savedSelection struct {
 func selectSaved(home, id string) (savedSelection, error) {
 	var s savedSelection
 	var err error
-	s.note, s.noteDigest, err = historicalNote(home, id)
+	s.note, s.noteDigest, err = exactSavedNote(home, id, false)
 	if err != nil {
 		return s, err
 	}
@@ -215,7 +204,12 @@ func savedRecapCommand(p paths, args []string) error {
 		_, err := fmt.Println(s.view.Markdown)
 		return err
 	}
-	target, err := navigation.SelectRestore(p.home, s.note.Target)
+	navGuard, err := navigationLock(p, false)
+	if err != nil {
+		return err
+	}
+	defer navGuard.Close()
+	target, err := restoreOwner(p, navGuard, s.note)
 	if err != nil {
 		return err
 	}
@@ -224,8 +218,11 @@ func savedRecapCommand(p paths, args []string) error {
 		return err
 	}
 	defer guard.Close()
-	again, err := navigation.SelectRestore(p.home, s.note.Target)
-	if err != nil || again != target {
+	again, err := restoreOwner(p, navGuard, s.note)
+	if err != nil {
+		return errors.Join(stateChanged, err)
+	}
+	if again != target {
 		return stateChanged
 	}
 	current, err := selectSaved(p.home, id)

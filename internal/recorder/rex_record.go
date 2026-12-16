@@ -110,17 +110,32 @@ func (s rexStore) read() (rexRecord, error) {
 	if !s.current() {
 		return zero, errRexRecord
 	}
-	name := s.b.file()
-	st, problem := s.d.regular(name)
+	return readRexRecord(s.d, s.b)
+}
+
+// Routing may not know the original endpoint. Discover it only from a
+// validated record, never from preferences or a server search.
+func readRexRecord(d catalogDir, b rexBinding) (rexRecord, error) {
+	var zero rexRecord
+	name := b.file()
+	st, problem := d.regular(name)
 	if problem == "missing" {
 		return zero, nil
 	}
 	if problem != "" || int(st.Uid) != os.Geteuid() || st.Mode&07777 != 0600 {
 		return zero, errRexRecord
 	}
-	data, problem := s.d.read(name, rexLimit)
+	data, problem := d.read(name, rexLimit)
 	var wire struct{ Record rexRecord }
-	if problem != "" || json.Unmarshal(data, &wire) != nil || !wire.Record.valid(s.b) {
+	if problem != "" || json.Unmarshal(data, &wire) != nil {
+		return zero, errRexRecord
+	}
+	// A closed predecessor authorizes no action on its old endpoint.
+	// Keep its exact bytes for publish's compare before replacement.
+	if b.Endpoint == "" || wire.Record.State == "closed" {
+		b.Endpoint = wire.Record.Endpoint
+	}
+	if !safeAbsolute(b.Endpoint) || strings.ContainsAny(b.Endpoint, "\r\n\t") || !wire.Record.valid(b) {
 		return zero, errRexRecord
 	}
 	expected, err := wire.Record.encode()

@@ -159,7 +159,7 @@ func (w *tmuxWorkspace) open(n *Navigator, note Target) error {
 	}
 	target, err := w.editor(n, note)
 	if err != nil {
-		return err
+		return fmt.Errorf("prepare editor: %w", err)
 	}
 	return w.selectTarget(n, note, target, clients)
 }
@@ -168,7 +168,7 @@ func (w *tmuxWorkspace) selectTarget(n *Navigator, note Target, target string, c
 	if len(clients) > 0 {
 		c := clients[0]
 		if _, err := n.run(n.tmux, "switch-client", "-c", c.name, "-t", target); err != nil {
-			return err
+			return fmt.Errorf("editor ready; tmux selection failed: %w", err)
 		}
 		return w.focus(n, c.pid, false)
 	}
@@ -458,7 +458,12 @@ type window struct {
 
 // focus brings forward the terminal that hosts the tmux client with this pid.
 // wait allows a just-launched terminal's window time to appear.
-func (w *tmuxWorkspace) focus(n *Navigator, pid int, wait bool) error {
+func (w *tmuxWorkspace) focus(n *Navigator, pid int, wait bool) (result error) {
+	defer func() {
+		if result != nil {
+			result = fmt.Errorf("tmux target selected; desktop focus failed: %w", result)
+		}
+	}()
 	switch w.focusMode {
 	case "none":
 		return nil

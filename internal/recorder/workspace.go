@@ -216,18 +216,6 @@ func checkMicrophone(p paths, mic string) error {
 	return fmt.Errorf("pinned microphone %q is unavailable; use trailmix devices or clear the microphone setting", mic)
 }
 
-func workspacePreflight(p paths) (settings.Settings, *navigation.Navigator, error) {
-	cfg, err := settings.Read()
-	if err != nil {
-		return cfg, nil, err
-	}
-	nav, err := navigation.Preflight(p.home, cfg.Terminal)
-	if err != nil {
-		return cfg, nil, err
-	}
-	return cfg, nav, capturePreflight(p, cfg)
-}
-
 func capturePreflight(p paths, cfg settings.Settings) error {
 	if info, err := os.Stat(p.helper); err != nil || info.IsDir() || info.Mode()&0111 == 0 {
 		return errors.New("capture helper is unavailable; run make build")
@@ -332,7 +320,7 @@ func workspace(p paths, command string) error {
 		if s.joined {
 			return printStatus(s)
 		}
-		return openNote(p, *s.Note, &s)
+		return openNote(p, *s.Note, &s, command == "open")
 	}
 	if command == "open" {
 		data, err := os.ReadFile(filepath.Join(p.home, "latest-meeting.json"))
@@ -346,9 +334,10 @@ func workspace(p paths, command string) error {
 		if err := json.Unmarshal(data, &note); err != nil {
 			return err
 		}
-		return openNote(p, note, nil)
+		return openNote(p, note, nil, true)
 	}
-	cfg, nav, err := workspacePreflight(p)
+	plan, err := workspacePreflight(p, nil)
+	cfg := plan.cfg
 	if err != nil {
 		return err
 	}
@@ -368,9 +357,10 @@ func workspace(p paths, command string) error {
 	if err != nil {
 		return fmt.Errorf("capture startup uncertain: %w; note: %s; use trailmix status/stop", err, note.Path)
 	}
-	if s.MeetingID != note.ID {
+	if s.MeetingID != note.ID || s.Note == nil || s.Note.ID != note.ID || s.Note.Path != note.Path || s.Note.Directory != s.Directory {
 		return errors.New("recorder identity changed during start; refusing to associate another recording")
 	}
+	note.Directory = s.Directory
 	if s.State != "recording" {
 		_ = printStatus(s)
 		return fmt.Errorf("capture is %s; note retained at %s; use trailmix status, open, or stop", s.State, note.Path)
@@ -378,46 +368,13 @@ func workspace(p paths, command string) error {
 	if err := printStatus(s); err != nil {
 		return err
 	}
-	if err := navigateCurrent(p, nav, note, &s); err != nil {
-		return navigationError(p, note, &s, err)
+	if err := plan.navigate(p, note, false, false, &a.identity); err != nil {
+		return navigationError(p, note, &a.identity, err)
 	}
 	return nil
 }
 
-// Serialize with rename, not with recorder control. Validate after preflight
-// and after waiting for a concurrent open of this same meeting.
-func navigateCurrent(p paths, nav *navigation.Navigator, note meetingNote, live *status) error {
-	guard, err := navigationLock(p, live != nil && p.reservation == "")
-	if err != nil {
-		return err
-	}
-	defer guard.Close()
-	current, err := readMeeting(p, note.ID)
-	if err != nil || current.Path != note.Path {
-		return stateChanged
-	}
-	if err := validateNote(current); err != nil {
-		return err
-	}
-	if live != nil {
-		nav = nav.While(func() bool {
-			now, err := request(p.socket, "status")
-			return err == nil && now.MeetingID == live.MeetingID && now.Directory == live.Directory && (now.State == "starting" || now.State == "recording")
-		})
-	}
-	return nav.Open(note.Target)
-}
-
-func navigate(p paths, nav *navigation.Navigator, note meetingNote) error {
-	guard, err := navigationLock(p, false)
-	if err != nil {
-		return err
-	}
-	defer guard.Close()
-	return nav.Open(note.Target)
-}
-
-// Only navigation and rename share this guard. Export must not queue behind
+// Navigation, restore and rename share this guard. Export must not queue behind
 // editor readiness. Allow simultaneous live starts to reuse the first pane.
 func navigationLock(p paths, wait bool) (*os.File, error) {
 	dir, err := os.Open(p.home)
@@ -438,20 +395,23 @@ func navigationLock(p paths, wait bool) (*os.File, error) {
 	}
 }
 
-func openNote(p paths, note meetingNote, s *status) error {
-	if err := validateNote(note); err != nil {
-		return navigationError(p, note, s, err)
+func openNote(p paths, note meetingNote, s *status, explicit bool) error {
+	var live *writerIdentity
+	if s != nil {
+		probe := exchangeControl(p.socket, nil, controlTimeout)
+		id := probe.writerIdentity
+		if probe.Result == "unsupported_recorder" {
+			// Only the exact Release 1 rejection permits status-only tmux reopen.
+			id = writerIdentity{MeetingID: s.MeetingID}
+		}
+		live = &id
 	}
-	cfg, err := settings.Read()
-	var nav *navigation.Navigator
+	plan, err := planWorkspace(p)
 	if err == nil {
-		nav, err = navigation.Preflight(p.home, cfg.Terminal)
-	}
-	if err == nil {
-		err = navigateCurrent(p, nav, note, s)
+		err = plan.navigate(p, note, explicit, false, live)
 	}
 	if err != nil {
-		return navigationError(p, note, s, err)
+		return navigationError(p, note, live, err)
 	}
 	if s != nil {
 		return printStatus(*s)
@@ -459,14 +419,13 @@ func openNote(p paths, note meetingNote, s *status) error {
 	return cliout.JSON(note, false)
 }
 
-func navigationError(p paths, note meetingNote, s *status, err error) error {
+func navigationError(p paths, note meetingNote, live *writerIdentity, err error) error {
 	state := "note retained"
-	if s != nil {
-		now, probeErr := request(p.socket, "status")
-		if probeErr != nil || now.MeetingID != s.MeetingID || now.Directory != s.Directory || now.State != "recording" {
-			return fmt.Errorf("navigation failed: %w; note: %s; check trailmix status before another action", err, note.Path)
+	if live != nil {
+		state = "check trailmix status before open or stop"
+		if writerCurrent(p, note, *live, true) {
+			state = "capture remains recording"
 		}
-		state = "capture remains recording"
 	}
-	return fmt.Errorf("%s; navigation failed: %w; note: %s; tmux attach -t %s; retry with trailmix open, finish with trailmix stop", state, err, note.Path, note.Session)
+	return fmt.Errorf("%s; navigation failed: %w; note: %s; retry with trailmix open --meeting %s", state, err, note.Path, note.ID)
 }

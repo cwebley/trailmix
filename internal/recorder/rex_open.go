@@ -36,30 +36,38 @@ func (e rexEvidence) matches(r rexRecord) bool {
 		e.Socket == r.RPC && e.Process == e.Owner.Editor && e.Member && e.Ancestry && e.Owner.valid() && (r.State == "pending" || r.Owner == e.Owner)
 }
 
-// No application caller or real transport. A dispatch error (even context
+// No real transport. A dispatch error (even context
 // cancellation) cannot tell us whether the server accepted the request.
 type rexOpen struct {
 	inspect   func(rexRecord) (rexEvidence, error)
 	dispatch  func(rexAttempt) error
+	showNote  func(rexRecord) error
 	selectTab func(rexOwner) error
 }
 
 var errRexUncertain = errors.New("cannot verify Rex editor")
 
 func (op rexOpen) run(ctx context.Context, p paths, b rexBinding, explicitOpen bool) (err error) {
-	if p.home != b.Home || !meeting.ValidID(b.ID) || !safeAbsolute(b.Home) || !safeAbsolute(b.Endpoint) || strings.ContainsAny(b.Endpoint, "\r\n\t") || !safeAbsolute(b.Path) {
-		return errRexRecord
-	}
-	defer func() {
-		if err != nil {
-			err = fmt.Errorf("meeting %s at %q: %w; restore access to the original Rex server and retry verification only. Save edits before closing a confirmed editor, then retry. If a pending launch is uncertain, leave it blocked and request inspection", b.ID, b.Path, err)
-		}
-	}()
 	guard, err := navigationLock(p, true)
 	if err != nil {
 		return err
 	}
 	defer guard.Close()
+	return op.locked(ctx, p, b, explicitOpen, guard, func() bool { return true })
+}
+
+func (op rexOpen) locked(ctx context.Context, p paths, b rexBinding, explicitOpen bool, guard *os.File, current func() bool) (err error) {
+	if p.home != b.Home || !meeting.ValidID(b.ID) || !safeAbsolute(b.Home) || !safeAbsolute(b.Endpoint) || strings.ContainsAny(b.Endpoint, "\r\n\t") || !safeAbsolute(b.Path) {
+		return errRexRecord
+	}
+	defer func() {
+		if errors.Is(err, errRexUncertain) || errors.Is(err, errRexRecord) {
+			err = fmt.Errorf("%w; restore access to the original Rex server and retry verification only. Save edits before closing a confirmed editor. Leave uncertain launches blocked", err)
+		}
+		if err != nil {
+			err = fmt.Errorf("meeting %s at %q: %w", b.ID, b.Path, err)
+		}
+	}()
 	s := rexStore{catalogDir{guard}, b}
 	r, err := s.read()
 	if err != nil {
@@ -75,6 +83,9 @@ func (op rexOpen) run(ctx context.Context, p paths, b rexBinding, explicitOpen b
 			return err
 		}
 		e, err := op.inspect(next)
+		if !current() {
+			return stateChanged
+		}
 		if err != nil || e.Attempt != next.rexAttempt || !e.clear() || e.Closed {
 			return errRexUncertain
 		}
@@ -88,12 +99,22 @@ func (op rexOpen) run(ctx context.Context, p paths, b rexBinding, explicitOpen b
 			return errRexRecord
 		}
 		_, socketErr := os.Lstat(r.RPC)
-		if err != nil || e.Attempt != r.rexAttempt || !e.clear() || e.Closed || !os.IsNotExist(socketErr) || ctx.Err() != nil {
+		var abort error
+		if !current() {
+			abort = stateChanged
+		} else if err != nil || e.Attempt != r.rexAttempt || !e.clear() || e.Closed || !os.IsNotExist(socketErr) || ctx.Err() != nil {
+			abort = errRexUncertain
+		}
+		if abort != nil {
 			closed := r
 			closed.State = "closed"
-			return errors.Join(errRexUncertain, ctx.Err(), s.publish(r, closed))
+			return errors.Join(abort, ctx.Err(), s.publish(r, closed))
 		}
-		if err := op.dispatch(r.rexAttempt); err != nil {
+		err = op.dispatch(r.rexAttempt)
+		if !current() {
+			return stateChanged
+		}
+		if err != nil {
 			return errRexUncertain
 		}
 	}
@@ -101,6 +122,9 @@ func (op rexOpen) run(ctx context.Context, p paths, b rexBinding, explicitOpen b
 		return err
 	}
 	e, err := op.inspect(r)
+	if !current() {
+		return stateChanged
+	}
 	if err != nil || e.Attempt != r.rexAttempt {
 		return errRexUncertain
 	}
@@ -125,6 +149,9 @@ func (op rexOpen) run(ctx context.Context, p paths, b rexBinding, explicitOpen b
 	}
 	if explicitOpen {
 		e, err = op.inspect(r)
+		if !current() {
+			return stateChanged
+		}
 		if err != nil || !e.matches(r) {
 			return errRexUncertain
 		}
@@ -136,7 +163,35 @@ func (op rexOpen) run(ctx context.Context, p paths, b rexBinding, explicitOpen b
 		return err
 	}
 	if explicitOpen {
-		return op.selectTab(r.Owner)
+		if !current() {
+			return stateChanged
+		}
+		if op.showNote != nil {
+			err = op.showNote(r)
+			if !current() {
+				return stateChanged
+			}
+			if err != nil {
+				return fmt.Errorf("restore note in verified editor: %w", err)
+			}
+			e, err = op.inspect(r)
+			if !current() {
+				return stateChanged
+			}
+			if err != nil || !e.matches(r) {
+				return errRexUncertain
+			}
+			if now, err := s.read(); err != nil || now != r {
+				return errRexRecord
+			}
+		}
+		err = op.selectTab(r.Owner)
+		if !current() {
+			return stateChanged
+		}
+		if err != nil {
+			return fmt.Errorf("editor ready; tab selection failed: %w", err)
+		}
 	}
 	return nil
 }
